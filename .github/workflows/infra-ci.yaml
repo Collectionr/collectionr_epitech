@@ -99,7 +99,7 @@ jobs:
 
         - name: Test inter-service DNS and TCP connectivity
           run: |
-              kubectl run ci-net-probe -n development --rm -i --restart=Never
+              kubectl run ci-net-probe -n development --rm -i --restart=Never \
               --image=busybox:1.36 -- sh -c '
                 set -e
                 nc -zv -w 5 postgresql.development.svc.cluster.local 5432
