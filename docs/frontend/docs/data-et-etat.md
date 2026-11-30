@@ -422,7 +422,9 @@ Reste a livrer avec Ma Collection (COLLR-764) : detail, creation, renommage et s
 
 ### Recherche dans le catalogue (COLLR-702)
 
-**Aucun endpoint de recherche n'existe encore cote back (COLLR-459).** `catalogService` (`packages/shared/src/services/catalogService.ts`) appelle un contrat suppose, a valider avec le back : `GET /catalogue/cards/search?q=<terme>&limit=20`, qui renvoie une liste de `{ card, set, variants }` (type `CatalogCard`), reprenant les vues deja exposees par l'API (`CardViewDto`, `SetViewDto`, `VariantViewDto`). Le comportement suppose est celui du depot du back (`searchByName`) : nom francais ou anglais contenant le terme, sans tenir compte de la casse mais des accents, tri par nom anglais, 2 a 100 caracteres. La recherche par extension ou par numero n'existe pas cote back. Quand le vrai contrat sera livre, seuls `catalogService` et son handler simule sont a adapter.
+**Contrat de la PR #123 (COLLR-459), pas encore fusionnee dans `dev`.** `catalogService` (`packages/shared/src/services/catalogService.ts`) appelle `GET /cards/search?q=<terme>&limit=20`. La reponse est une liste de cartes a plat (`id`, `number`, `nameEn`, `nameFr`, `imageUrlEn`, `imageUrlFr`) avec leur `set` imbrique ; le front la lit en `{ card, set }` (type `CatalogCard`) et ignore les champs qu'il n'utilise pas (`tcgdexId`, `name`, `set.abbreviationFr`). Le terme `q` est cherche dans le nom francais ou anglais de la carte, le nom ou le code de son set et son numero imprime, sans tenir compte de la casse mais des accents ; tri par nom anglais, 2 a 100 caracteres. On ne sait pas encore si le format « 4/102 » est gere : l'aide de saisie ne le propose pas.
+
+Rarete et categorie ne sont pas encore renvoyees (demandees a la PR #123) : elles sont facultatives cote front (`null` si absentes, lues par `parseCardView` avec `detailsOptional`) et la rarete n'est affichee que si elle est presente. Elle apparaitra sans autre changement du front. Le filtrage par rarete ou par categorie (parametres de recherche) n'est pas utile a l'ajout rapide : il fera l'objet d'un ticket separe (exploration du catalogue et de la collection). Seuls `catalogService` et son handler simule dependent de ce contrat.
 
 `useSearchCatalog(texte)` porte l'autocompletion :
 
@@ -441,10 +443,10 @@ En dev, le front peut travailler sur des donnees simulees par [MSW 2](https://ms
 | Valeur | Effet |
 |---|---|
 | vide (defaut) | Aucune simulation : toutes les requetes vont a l'API |
-| `catalogue` | Seule la recherche dans le catalogue, absente du back, est simulee ; le reste va a l'API |
+| `catalogue` | Seule la recherche dans le catalogue, pas encore fusionnee dans `dev` (PR #123), est simulee ; le reste va a l'API |
 | `all` | Toute l'API utilisee par le front est simulee (catalogue et collections) : travail sans back |
 
-Demo de l'Ajout manuel : tant que la recherche du catalogue n'existe pas cote back, le parcours complet se montre avec `VITE_API_MOCKS=all`. Avec `catalogue`, les cartes simulees n'existent pas dans la vraie base : l'ajout reel repond 404.
+Demo de l'Ajout manuel : tant que la recherche du catalogue n'est pas fusionnee dans `dev`, le parcours complet se montre avec `VITE_API_MOCKS=all`. Le handler simule repond comme la PR #123 (carte a plat, sans rarete ni categorie) : la rarete n'apparait donc pas dans les suggestions simulees. Avec `catalogue`, les cartes simulees n'existent pas dans la vraie base : l'ajout reel repond 404.
 
 - **Dev uniquement** : `main.tsx` demarre le service worker de MSW avant le premier rendu, sous `npm run dev` seulement. Le build de production n'embarque ni MSW ni les handlers, et `vite.config.ts` retire le worker (`public/mockServiceWorker.js`) du build. Une valeur inconnue bloque le demarrage.
 - **Contrat** : memes chemins, memes reponses, memes erreurs que le back (`{ statusCode, error, message, timestamp, path }`, messages en anglais). Les cartes simulees reprennent les fixtures TCGdex du back (`backend/prisma/fixtures/tcgdex`) avec des UUID fixes : elles n'existent pas dans une vraie base.

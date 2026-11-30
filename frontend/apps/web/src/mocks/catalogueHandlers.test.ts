@@ -3,7 +3,12 @@
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import { ApiError, createApiClient, createCatalogService } from '@shared/services';
+import {
+  ApiError,
+  CATALOG_SEARCH_PATH,
+  createApiClient,
+  createCatalogService,
+} from '@shared/services';
 
 import { createCatalogueHandlers } from './catalogueHandlers';
 
@@ -49,11 +54,38 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     ]);
   });
 
-  it('renvoie chaque carte avec son set et ses impressions', async () => {
+  it('renvoie chaque carte avec son set, sans rareté ni catégorie (comme la PR #123)', async () => {
     const [furret] = await service.search('fouinar');
 
     expect(furret?.set.nameFr).toBe('Ténèbres Embrasées');
-    expect(furret?.variants.map(({ type }) => type)).toEqual(['normal', 'reverse']);
+    expect(furret?.card).toMatchObject({ rarity: null, category: null });
+  });
+
+  it('renvoie la carte à plat, avec son set imbriqué', async () => {
+    const body = await client.request(`${CATALOG_SEARCH_PATH}?q=fouinar&limit=20`);
+
+    expect(body).toEqual([
+      expect.objectContaining({
+        tcgdexId: 'swsh3-136',
+        name: 'Furret',
+        nameFr: 'Fouinar',
+        set: expect.objectContaining({ tcgdexId: 'swsh3', abbreviationFr: null }),
+      }),
+    ]);
+    expect(Array.isArray(body) ? body[0] : undefined).not.toHaveProperty('card');
+  });
+
+  it.each([
+    ['le nom de son set', 'Ténèbres', 'swsh3'],
+    ['l’abréviation de son set', 'DAA', 'swsh3'],
+    ['son numéro imprimé', '025', 'sv03.5'],
+  ])('trouve une carte par %s', async (_case, term, setId) => {
+    const cards = await service.search(term);
+
+    expect(cards.length).toBeGreaterThan(0);
+    expect(
+      cards.every(({ set, card }) => set.tcgdexId === setId || card.number.includes(term)),
+    ).toBe(true);
   });
 
   it('renvoie une liste vide sans carte correspondante', async () => {
@@ -61,6 +93,11 @@ describe('handler simulé de la recherche dans le catalogue', () => {
   });
 
   it.each([
+    [
+      'un terme vide',
+      'q=&limit=20',
+      'At least one search parameter (query, name, set or number) is required',
+    ],
     [
       'un terme trop court',
       'q=d&limit=20',
@@ -73,7 +110,7 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     ],
   ])('refuse %s par une 400 au format du back', async (_case, query, message) => {
     const error: unknown = await client
-      .request(`/catalogue/cards/search?${query}`)
+      .request(`${CATALOG_SEARCH_PATH}?${query}`)
       .catch((reason: unknown) => reason);
 
     expect(error).toBeInstanceOf(ApiError);

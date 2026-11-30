@@ -31,6 +31,14 @@ export function readNullableString(value: unknown, field: string): string | null
   return fieldValue === null || typeof fieldValue === 'string' ? fieldValue : undefined;
 }
 
+/**
+ * Texte facultatif : `null` si le champ manque ou vaut `null`, `undefined` s'il a un autre type.
+ * Pour un champ qu'une réponse peut ne pas encore porter, sans la rendre illisible.
+ */
+export function readOptionalString(value: unknown, field: string): string | null | undefined {
+  return readField(value, field) === undefined ? null : readNullableString(value, field);
+}
+
 /** Nombre fini, ou `undefined` si le champ manque ou n'en est pas un. */
 export function readNumber(value: unknown, field: string): number | undefined {
   const fieldValue = readField(value, field);

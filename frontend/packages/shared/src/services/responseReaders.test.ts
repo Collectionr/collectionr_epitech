@@ -6,6 +6,7 @@ import {
   readNullableString,
   readNumber,
   readOneOf,
+  readOptionalString,
   readString,
   readStringArray,
   requireFields,
@@ -25,6 +26,13 @@ describe('lecture des réponses', () => {
     expect(readNullableString({ name: null }, 'name')).toBeNull();
     expect(readNullableString({ name: 'Base' }, 'name')).toBe('Base');
     expect(readNullableString({}, 'name')).toBeUndefined();
+  });
+
+  it('lit un texte facultatif : absent ou nul donne null, un autre type est refusé', () => {
+    expect(readOptionalString({}, 'rarity')).toBeNull();
+    expect(readOptionalString({ rarity: null }, 'rarity')).toBeNull();
+    expect(readOptionalString({ rarity: 'Rare' }, 'rarity')).toBe('Rare');
+    expect(readOptionalString({ rarity: 3 }, 'rarity')).toBeUndefined();
   });
 
   it('lit un nombre fini, éventuellement nul', () => {

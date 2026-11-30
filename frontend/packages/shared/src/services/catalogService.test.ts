@@ -1,19 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { searchResponseItem } from '../hooks/mocks/createCatalogHarness';
 import { TEST_CARD, TEST_SET } from '../hooks/mocks/createCollectionHarness';
 import type { ApiClient } from './apiClient';
 import { createCatalogService } from './catalogService';
 
-const VARIANT = {
-  id: '1f37930e-2688-49c9-8e94-e5d265bad764',
-  type: 'holo',
-  subtype: 'unlimited',
-  size: 'standard',
-  stamps: [],
-  foil: null,
-};
-
-const RESULT = { card: TEST_CARD, set: TEST_SET, variants: [VARIANT] };
+const EXPECTED = { card: TEST_CARD, set: TEST_SET };
+/** Carte telle que la PR #123 la renvoie aujourd'hui : ni rareté ni catégorie. */
+function withoutDetails(): Record<string, unknown> {
+  const item = searchResponseItem(EXPECTED);
+  delete item.rarity;
+  delete item.category;
+  return item;
+}
 
 function serviceReturning(body: unknown) {
   const client = { request: vi.fn(async () => body) } satisfies ApiClient;
@@ -21,14 +20,31 @@ function serviceReturning(body: unknown) {
 }
 
 describe('catalogService.search', () => {
-  it('cherche le terme encodé, 20 résultats au plus, et renvoie les cartes', async () => {
-    const { client, service } = serviceReturning([RESULT]);
+  it('cherche le terme encodé sur /cards/search, 20 résultats au plus', async () => {
+    const { client, service } = serviceReturning([searchResponseItem(EXPECTED)]);
 
-    await expect(service.search('Dracaufeu & co')).resolves.toEqual([RESULT]);
-    expect(client.request).toHaveBeenCalledWith(
-      '/catalogue/cards/search?q=Dracaufeu%20%26%20co&limit=20',
-      { signal: undefined },
-    );
+    await expect(service.search('Dracaufeu & co')).resolves.toEqual([EXPECTED]);
+    expect(client.request).toHaveBeenCalledWith('/cards/search?q=Dracaufeu%20%26%20co&limit=20', {
+      signal: undefined,
+    });
+  });
+
+  it('lit la carte à plat et son set, sans garder les champs que le front n’utilise pas', async () => {
+    const { service } = serviceReturning([searchResponseItem(EXPECTED)]);
+
+    const [found] = await service.search('Dracaufeu');
+
+    expect(found).toEqual(EXPECTED);
+    expect(found?.card).not.toHaveProperty('tcgdexId');
+    expect(found?.set).not.toHaveProperty('abbreviationFr');
+  });
+
+  it('accepte une carte sans rareté ni catégorie, et les laisse vides', async () => {
+    const { service } = serviceReturning([withoutDetails()]);
+
+    const [found] = await service.search('Dracaufeu');
+
+    expect(found?.card).toMatchObject({ rarity: null, category: null, nameFr: 'Dracaufeu' });
   });
 
   it('transmet le signal d’annulation au client', async () => {
@@ -41,16 +57,13 @@ describe('catalogService.search', () => {
   });
 
   it.each([
-    ['un objet au lieu d’une liste', { items: [RESULT] }],
-    ['une carte incomplète', [{ ...RESULT, card: { id: 'x' } }]],
-    ['un set absent', [{ ...RESULT, set: undefined }]],
-    ['des impressions qui ne sont pas une liste', [{ ...RESULT, variants: VARIANT }]],
-    ['une impression incomplète', [{ ...RESULT, variants: [{ id: 'v' }] }]],
+    ['un objet au lieu d’une liste', { items: [searchResponseItem(EXPECTED)] }],
+    ['une carte incomplète', [{ id: 'x', set: TEST_SET }]],
+    ['un set absent', [{ ...searchResponseItem(EXPECTED), set: undefined }]],
+    ['une rareté qui n’est pas du texte', [{ ...searchResponseItem(EXPECTED), rarity: 3 }]],
   ])('refuse %s', async (_case, body) => {
     const { service } = serviceReturning(body);
 
-    await expect(service.search('Pika')).rejects.toThrow(
-      'Réponse inattendue de /catalogue/cards/search',
-    );
+    await expect(service.search('Pika')).rejects.toThrow('Réponse inattendue de /cards/search');
   });
 });

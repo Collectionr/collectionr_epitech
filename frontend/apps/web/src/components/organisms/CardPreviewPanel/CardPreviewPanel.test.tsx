@@ -33,6 +33,17 @@ describe('CardPreviewPanel', () => {
     expect(within(panel).getByText('Prix indisponible')).toBeTruthy();
   });
 
+  it('masque la rareté quand elle est inconnue', () => {
+    const card = CHARIZARD ?? null;
+    render(
+      <CardPreviewPanel selected={card && { ...card, card: { ...card.card, rarity: null } }} />,
+    );
+
+    const panel = screen.getByRole('region', { name: 'Aperçu de la carte' });
+    expect(within(panel).getByText('4')).toBeTruthy();
+    expect(within(panel).queryByText('Rare')).toBeNull();
+  });
+
   it('verrouille les coins du réticule sur la vignette, une fois par carte choisie', async () => {
     const { rerender } = render(<CardPreviewPanel selected={CHARIZARD ?? null} />);
     const panel = screen.getByRole('region', { name: 'Aperçu de la carte' });

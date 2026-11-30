@@ -8,9 +8,15 @@ export interface CardView {
   nameEn: string;
   /** Nom français, s'il existe */
   nameFr: string | null;
-  /** Catégorie, code anglais (Pokemon, Trainer, Energy) traduit par le front */
-  category: string;
-  /** Rareté, code anglais (« Holo Rare »), s'il est connu */
+  /**
+   * Catégorie, code anglais (Pokemon, Trainer, Energy) traduit par le front. `null` dans un
+   * résultat de recherche tant que la recherche ne la renvoie pas (PR #123, COLLR-459).
+   */
+  category: string | null;
+  /**
+   * Rareté, code anglais (« Holo Rare »), si elle est connue. `null` dans un résultat de
+   * recherche tant que la recherche ne la renvoie pas : elle est alors masquée.
+   */
   rarity: string | null;
   /** Base de l'URL de l'image anglaise, sans extension (ajouter `/low.webp` ou `/high.webp`) */
   imageUrlEn: string | null;
@@ -49,15 +55,12 @@ export interface VariantView {
 }
 
 /**
- * Carte trouvée dans le catalogue, avec son set et ses impressions (résultat de recherche).
- * Forme supposée : aucun endpoint de recherche n'existe encore côté back (COLLR-459). Elle reprend
- * les vues déjà exposées par l'API (`CardViewDto`, `SetViewDto`, `VariantViewDto`).
+ * Carte trouvée par la recherche du catalogue (`GET /cards/search`, PR #123, COLLR-459), avec son
+ * set. La recherche ne renvoie pas les impressions de la carte.
  */
 export interface CatalogCard {
   /** Carte */
   card: CardView;
   /** Set de la carte */
   set: SetView;
-  /** Impressions de la carte */
-  variants: VariantView[];
 }

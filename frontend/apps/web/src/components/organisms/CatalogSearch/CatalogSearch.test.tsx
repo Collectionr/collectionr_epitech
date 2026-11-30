@@ -54,7 +54,7 @@ describe('CatalogSearch', () => {
 
     fireEvent.focus(input);
 
-    const help = screen.getByText('Nom de la carte (2 caractères minimum)');
+    const help = screen.getByText('Nom, extension ou numéro (2 caractères minimum)');
     expect(input.getAttribute('aria-describedby')).toBe(help.parentElement?.id);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(input.getAttribute('aria-expanded')).toBe('false');
@@ -74,6 +74,19 @@ describe('CatalogSearch', () => {
     expect(first?.textContent).toContain('4');
     expect(first?.textContent).toContain('Rare');
     expect(within(listbox).getAllByRole('img').length).toBeGreaterThan(0);
+  });
+
+  it('masque la rareté quand la recherche ne la renvoie pas', () => {
+    const withoutRarity = DRACAUFEU_CARDS.map((result) => ({
+      ...result,
+      card: { ...result.card, rarity: null },
+    }));
+    const { input } = renderSearch(searchState({ results: withoutRarity, searchedTerm: 'drac' }));
+
+    const [first] = within(openSuggestions(input)).getAllByRole('option');
+
+    expect(first?.textContent).toContain('Set de Base');
+    expect(first?.textContent).not.toContain('Rare');
   });
 
   it('montre le nom anglais quand c’est lui qui contient le texte saisi', () => {
@@ -253,7 +266,7 @@ describe('CatalogSearch', () => {
   it('garde la place de l’aide une fois la recherche lancée, sans la faire lire', () => {
     const { input } = renderSearch(FOUND);
 
-    expect(screen.queryByText('Nom de la carte (2 caractères minimum)')).toBeNull();
+    expect(screen.queryByText('Nom, extension ou numéro (2 caractères minimum)')).toBeNull();
     expect(input.hasAttribute('aria-describedby')).toBe(false);
     const reserved = document.querySelector('[id$="-aide"]');
     expect(reserved?.getAttribute('aria-hidden')).toBe('true');
