@@ -53,7 +53,11 @@ export function Toast({ toast, onDismiss }: ToastProps) {
   const { id, severity, message, action } = toast;
   const { glyph, color, spoken } = SEVERITIES[severity];
   const [phase, setPhase] = useState<Phase>('entering');
-  const [paused, setPaused] = useState(false);
+  // Survol et focus sont suivis à part : la souris qui sort ne relance pas le minuteur tant que le
+  // focus clavier reste dans la notification, et inversement.
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   /** Temps restant avant la fermeture automatique, décompté seulement hors pause. */
   const remainingMs = useRef(TOAST_DURATION_MS);
   const autoDismiss = severity !== 'error';
@@ -92,12 +96,12 @@ export function Toast({ toast, onDismiss }: ToastProps) {
     <div
       role={severity === 'error' ? 'alert' : 'status'}
       className={`${BASE_CLASSES} ${PHASE_CLASSES[phase]}`}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {
-          setPaused(false);
+          setFocused(false);
         }
       }}
     >

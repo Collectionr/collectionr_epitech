@@ -124,6 +124,20 @@ describe('Toast', () => {
     expect(onDismiss).toHaveBeenCalledWith(1);
   });
 
+  it('reste en pause quand la souris sort alors que le focus est toujours dans la notification', () => {
+    const { onDismiss, notification } = renderToast(SUCCESS);
+    const close = screen.getByRole('button', { name: 'Fermer la notification' });
+
+    act(() => close.focus());
+    fireEvent.mouseEnter(notification);
+    fireEvent.mouseLeave(notification);
+    advance(10_000);
+    advance(motion.duration.instant);
+
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(notification.className).not.toContain('duration-instant');
+  });
+
   it('lance l’action proposée puis se ferme', () => {
     const onAction = vi.fn();
     const { onDismiss } = renderToast({
