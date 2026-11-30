@@ -139,7 +139,7 @@ export function createCollectionService({ client }: CollectionServiceOptions): C
       return parseCardsPage(await client.request(`${path}?${query}`), path);
     },
 
-    async addCard(collectionId, { cardId, variantId, quantity, condition, language }) {
+    async addCard(collectionId, { cardId, variantId, quantity, condition, language, notes }) {
       const path: ApiPath = `${collectionPath(collectionId)}/cards`;
       const body = await client.request(path, {
         method: 'POST',
@@ -149,6 +149,7 @@ export function createCollectionService({ client }: CollectionServiceOptions): C
           quantity,
           condition,
           language,
+          ...(notes !== undefined && { notes }),
         },
       });
       return parseCardEntry(body, path);

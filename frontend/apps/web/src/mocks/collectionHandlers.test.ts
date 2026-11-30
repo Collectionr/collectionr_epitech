@@ -92,6 +92,17 @@ describe('handlers simulés des collections (contrat du back)', () => {
     expect(created.variantId).toBe(reverse?.id);
   });
 
+  it('enregistre les notes sans les espaces autour, et une note vide en null', async () => {
+    useMockCollections();
+    const card = CHARIZARD?.card.id ?? '';
+
+    const signed = await service.addCard(DOUBLES, entryFor(card, { notes: '  Signée  ' }));
+    const blank = await service.addCard(DOUBLES, entryFor(card, { notes: '   ' }));
+
+    expect(signed.notes).toBe('Signée');
+    expect(blank.notes).toBeNull();
+  });
+
   it.each([
     [
       'une quantité hors bornes',
@@ -101,6 +112,11 @@ describe('handlers simulés des collections (contrat du back)', () => {
     ['un état inconnu', { condition: 'Mint' }, 'Condition must be one of: NM, LP, MP, HP, DMG'],
     ['une langue inconnue', { language: 'ja' }, 'Language must be one of: fr, en'],
     ['une carte mal formée', { cardId: 'dracaufeu' }, 'Card id must be a valid UUID'],
+    [
+      'des notes trop longues',
+      { notes: 'a'.repeat(501) },
+      'Notes must be at most 500 characters long',
+    ],
   ])('refuse %s par une 400 au format du back', async (_case, overrides, message) => {
     useMockCollections();
 

@@ -81,4 +81,6 @@ export interface AddCardEntryInput {
   condition: CardCondition;
   /** Langue de la carte physique */
   language: CardLanguage;
+  /** Notes libres (500 caractères au plus), sans espaces autour ; absentes si rien n'est saisi */
+  notes?: string;
 }

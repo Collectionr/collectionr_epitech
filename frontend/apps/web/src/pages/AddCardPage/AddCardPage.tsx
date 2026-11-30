@@ -20,6 +20,7 @@ const INITIAL_VALUES: AddCardFormValues = {
   collectionId: '',
   condition: '',
   language: 'fr',
+  notes: '',
   quantity: 1,
 };
 
@@ -139,7 +140,13 @@ export function AddCardPage() {
     setSelected(null);
   }
 
-  function handleSubmit({ collectionId, condition, language, quantity }: AddCardFormSubmission) {
+  function handleSubmit({
+    collectionId,
+    condition,
+    language,
+    notes,
+    quantity,
+  }: AddCardFormSubmission) {
     const card = selected;
     const collection = collections.find((item) => item.id === collectionId);
     // Inatteignable depuis le formulaire : « Enregistrer » est désactivé sans carte, et une
@@ -147,6 +154,8 @@ export function AddCardPage() {
     if (card === null || collection === undefined) {
       return;
     }
+    // Notes envoyées seulement si elles disent quelque chose : le back range une note vide en null.
+    const trimmedNotes = notes.trim();
     // La promesse de `mutateAsync` aboutit même si la page est quittée pendant l'envoi (Sidebar,
     // « Annuler ») : le toast et la dernière collection ne sont jamais perdus, contrairement aux
     // callbacks de `mutate()`, ignorés après le démontage. Les mises à jour d'état de la page sont
@@ -154,7 +163,13 @@ export function AddCardPage() {
     void addCard
       .mutateAsync({
         collectionId,
-        entry: { cardId: card.card.id, quantity, condition, language },
+        entry: {
+          cardId: card.card.id,
+          quantity,
+          condition,
+          language,
+          ...(trimmedNotes !== '' && { notes: trimmedNotes }),
+        },
         preview: { card: card.card, set: card.set, variant: null },
       })
       .then(
@@ -167,10 +182,17 @@ export function AddCardPage() {
             onAction: () => void navigate(collectionPath(collectionId)),
           });
           setAddedCount((count) => count + 1);
-          // Saisie en série : collection, état et langue conservés, retour au champ de recherche.
+          // Saisie en série : collection, état et langue conservés, notes et quantité remises à
+          // zéro, retour au champ de recherche.
           setSelected(null);
           setText('');
-          setValues({ collectionId, condition, language, quantity: INITIAL_VALUES.quantity });
+          setValues({
+            collectionId,
+            condition,
+            language,
+            notes: INITIAL_VALUES.notes,
+            quantity: INITIAL_VALUES.quantity,
+          });
           focusSearchAfterAdd.current = true;
         },
         (error: unknown) => {

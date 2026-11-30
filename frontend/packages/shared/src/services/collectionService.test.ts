@@ -119,6 +119,18 @@ describe('collectionService.addCard', () => {
     });
   });
 
+  it('envoie les notes quand elles sont fournies, et seulement alors', async () => {
+    const { client, service } = serviceReturning(cardEntry({ notes: 'Signée' }));
+
+    await service.addCard(TEST_COLLECTION.id, { ...ENTRY_INPUT, notes: 'Signée' });
+
+    expect(client.request).toHaveBeenCalledWith(`/collections/${TEST_COLLECTION.id}/cards`, {
+      method: 'POST',
+      body: { ...ENTRY_INPUT, notes: 'Signée' },
+    });
+    expect(ENTRY_INPUT).not.toHaveProperty('notes');
+  });
+
   it.each([
     ['une quantité en texte', { ...cardEntry(), quantity: '2' }],
     ['une langue inconnue', { ...cardEntry(), language: 'ja' }],

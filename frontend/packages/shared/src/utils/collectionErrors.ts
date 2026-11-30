@@ -7,7 +7,8 @@ const HTTP_SERVER_ERROR_MIN = 500;
 
 /** Messages en français : ceux du back, en anglais, ne s'affichent jamais tels quels. */
 const MESSAGES = {
-  invalid: 'Ces informations ont été refusées. Vérifiez la carte, l’état et la quantité.',
+  invalid:
+    'Ces informations ont été refusées. Vérifiez la carte, l’état, la quantité et les notes.',
   notFound: 'Cette carte ou cette collection n’existe plus. Rechargez la page.',
   tooManyAttempts: 'Trop de tentatives. Réessayez dans quelques minutes.',
   unavailable: 'Le service est momentanément indisponible. Réessayez dans quelques minutes.',

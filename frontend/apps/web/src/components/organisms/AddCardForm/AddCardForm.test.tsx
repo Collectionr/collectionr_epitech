@@ -15,6 +15,7 @@ const INITIAL: AddCardFormValues = {
   collectionId: 'c1',
   condition: '',
   language: 'fr',
+  notes: '',
   quantity: 1,
 };
 
@@ -90,8 +91,28 @@ describe('AddCardForm', () => {
       collectionId: 'c2',
       condition: 'LP',
       language: 'en',
+      notes: '',
       quantity: 2,
     });
+  });
+
+  it('propose des notes facultatives, avant la quantité, limitées à 500 caractères', () => {
+    const onSubmit = vi.fn();
+    render(<Controlled initial={{ ...INITIAL, condition: 'NM' }} onSubmit={onSubmit} />);
+    const notes = screen.getByRole<HTMLInputElement>('textbox', { name: 'Notes' });
+
+    expect(notes.required).toBe(false);
+    expect(notes.maxLength).toBe(500);
+    expect(
+      notes.compareDocumentPosition(screen.getByRole('spinbutton')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.change(notes, { target: { value: 'Signée par l’illustrateur' } });
+    fireEvent.click(submitButton());
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ notes: 'Signée par l’illustrateur' }),
+    );
   });
 
   it('signale un état manquant à l’envoi et y place le focus, puis efface l’erreur', () => {
@@ -158,6 +179,7 @@ describe('AddCardForm', () => {
     for (const name of ['Collection', 'État', 'Langue']) {
       expect((field(name) as HTMLSelectElement).disabled).toBe(true);
     }
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Notes' }).disabled).toBe(true);
     expect((screen.getByRole('spinbutton') as HTMLInputElement).disabled).toBe(true);
     fireEvent.submit(submitButton().closest('form') as HTMLFormElement);
     expect(onSubmit).not.toHaveBeenCalled();

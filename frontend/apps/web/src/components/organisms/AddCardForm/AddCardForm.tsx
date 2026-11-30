@@ -4,6 +4,7 @@ import type { SyntheticEvent } from 'react';
 import {
   CARD_CONDITION_LABELS,
   CARD_CONDITIONS,
+  CARD_ENTRY_NOTES_MAX_LENGTH,
   CARD_LANGUAGE_LABELS,
   CARD_LANGUAGES,
 } from '@shared/constants';
@@ -20,6 +21,8 @@ export interface AddCardFormValues {
   condition: CardCondition | '';
   /** Langue de la carte physique. */
   language: CardLanguage;
+  /** Notes libres, facultatives : vide si rien n'est saisi. */
+  notes: string;
   /** Nombre d'exemplaires. */
   quantity: number;
 }
@@ -78,11 +81,11 @@ function isLanguage(value: string): value is CardLanguage {
 }
 
 /**
- * Formulaire de l'Ajout manuel : collection, état, langue et quantité, alignés sur la validation
- * du back. Il reçoit tout par props, sans appel de données. « Enregistrer » reste désactivé tant
- * qu'aucune carte n'est choisie ; Entrée dans le dernier champ (quantité) enregistre. Une
- * collection absente de la liste proposée ou un état manquant est signalé à l'envoi, focus sur le
- * champ : l'envoi n'est jamais abandonné sans message.
+ * Formulaire de l'Ajout manuel : collection, état, langue, notes facultatives et quantité, alignés
+ * sur la validation du back. Il reçoit tout par props, sans appel de données. « Enregistrer »
+ * reste désactivé tant qu'aucune carte n'est choisie ; Entrée dans le dernier champ (quantité)
+ * enregistre. Une collection absente de la liste proposée ou un état manquant est signalé à
+ * l'envoi, focus sur le champ : l'envoi n'est jamais abandonné sans message.
  */
 export function AddCardForm({
   collections,
@@ -182,6 +185,14 @@ export function AddCardForm({
             }}
           />
         )}
+      />
+      {/* Avant la quantité : Entrée dans la quantité, dernier champ, enregistre toujours. */}
+      <FormField
+        label="Notes"
+        value={values.notes}
+        maxLength={CARD_ENTRY_NOTES_MAX_LENGTH}
+        disabled={submitting}
+        onChange={(event) => update({ notes: event.currentTarget.value })}
       />
       <FormField
         label="Quantité"

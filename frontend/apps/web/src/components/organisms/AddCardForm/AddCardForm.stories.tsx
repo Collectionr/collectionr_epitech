@@ -13,7 +13,7 @@ const meta = {
       { id: 'c1', name: 'Classeur Base' },
       { id: 'c2', name: 'Doubles à échanger' },
     ],
-    values: { collectionId: 'c1', condition: '', language: 'fr', quantity: 1 },
+    values: { collectionId: 'c1', condition: '', language: 'fr', notes: '', quantity: 1 },
     onChange: fn(),
     cardSelected: false,
     onSubmit: fn(),
@@ -45,7 +45,13 @@ export const Vide: Story = {};
 export const Rempli: Story = {
   args: {
     cardSelected: true,
-    values: { collectionId: 'c2', condition: 'NM', language: 'en', quantity: 3 },
+    values: {
+      collectionId: 'c2',
+      condition: 'NM',
+      language: 'en',
+      notes: 'Signée par l’illustrateur',
+      quantity: 3,
+    },
   },
 };
 
@@ -63,6 +69,6 @@ export const EnvoiEnCours: Story = {
   args: {
     cardSelected: true,
     submitting: true,
-    values: { collectionId: 'c1', condition: 'NM', language: 'fr', quantity: 1 },
+    values: { collectionId: 'c1', condition: 'NM', language: 'fr', notes: '', quantity: 1 },
   },
 };

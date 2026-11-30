@@ -215,6 +215,37 @@ describe('AddCardPage', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/collections/c2'));
   });
 
+  it('envoie les notes sans les espaces autour, puis les vide après l’ajout', async () => {
+    const { collectionService } = await renderPage();
+    await collectionField();
+    await chooseCharizard();
+    fireEvent.change(screen.getByRole('combobox', { name: /^État/ }), { target: { value: 'NM' } });
+    const notes = screen.getByRole<HTMLInputElement>('textbox', { name: 'Notes' });
+    fireEvent.change(notes, { target: { value: '  Signée par l’illustrateur  ' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    await waitFor(() => expect(screen.getByText('1 carte ajoutée')).toBeTruthy());
+    expect(collectionService.addCard).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ notes: 'Signée par l’illustrateur' }),
+    );
+    expect(notes.value).toBe('');
+  });
+
+  it('n’envoie pas de notes quand le champ ne contient que des espaces', async () => {
+    const { collectionService } = await renderPage();
+    await collectionField();
+    await chooseCharizard();
+    fireEvent.change(screen.getByRole('combobox', { name: /^État/ }), { target: { value: 'NM' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Notes' }), { target: { value: '   ' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    await waitFor(() => expect(collectionService.addCard).toHaveBeenCalledTimes(1));
+    expect(collectionService.addCard.mock.calls[0]?.[1]).not.toHaveProperty('notes');
+  });
+
   it('se replie sur une collection valide quand la collection choisie disparaît de la liste', async () => {
     const { collectionService, queryClient } = await renderPage();
     fireEvent.change(await collectionField(), { target: { value: 'c2' } });

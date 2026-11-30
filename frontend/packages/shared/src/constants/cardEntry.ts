@@ -14,6 +14,12 @@ export const CARD_LANGUAGES = ['fr', 'en'] as const;
 /** Bornes de la quantité d'une ligne de collection, celles du back (`CollectionLimits.ts`). */
 export const CARD_ENTRY_QUANTITY = { min: 1, max: 9999 } as const;
 
+/**
+ * Longueur maximale des notes d'une ligne, celle du back (`CARD_ENTRY_NOTES_MAX_LENGTH` de
+ * `CollectionLimits.ts`, comptée après retrait des espaces autour).
+ */
+export const CARD_ENTRY_NOTES_MAX_LENGTH = 500;
+
 /** Lignes d'une collection par page, la valeur par défaut du back (100 au maximum). */
 export const COLLECTION_CARDS_PAGE_SIZE = 50;
 

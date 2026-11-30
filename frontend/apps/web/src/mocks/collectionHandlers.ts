@@ -1,7 +1,12 @@
 import { http, HttpResponse } from 'msw';
 import type { HttpHandler } from 'msw';
 
-import { CARD_CONDITIONS, CARD_ENTRY_QUANTITY, CARD_LANGUAGES } from '@shared/constants';
+import {
+  CARD_CONDITIONS,
+  CARD_ENTRY_NOTES_MAX_LENGTH,
+  CARD_ENTRY_QUANTITY,
+  CARD_LANGUAGES,
+} from '@shared/constants';
 import type { CardEntry, CardEntryView } from '@shared/types';
 
 import { apiError } from './apiErrors';
@@ -22,11 +27,31 @@ const MESSAGES = {
   quantity: `Quantity must be an integer between ${CARD_ENTRY_QUANTITY.min} and ${CARD_ENTRY_QUANTITY.max}`,
   condition: `Condition must be one of: ${CARD_CONDITIONS.join(', ')}`,
   language: `Language must be one of: ${CARD_LANGUAGES.join(', ')}`,
+  notes: `Notes must be at most ${CARD_ENTRY_NOTES_MAX_LENGTH} characters long`,
   page: 'Page and page size must be positive integers (page size 100 at most)',
 } as const;
 
 function readBodyField(body: unknown, field: string): unknown {
   return typeof body === 'object' && body !== null ? Reflect.get(body, field) : undefined;
+}
+
+/**
+ * Notes comme le back : texte sans espaces autour, vide rangé en `null`, longueur comptée en
+ * caractères (et non en unités UTF-16).
+ * @returns Les notes à enregistrer, ou `undefined` si elles sont refusées
+ */
+function normalizeNotes(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if ([...trimmed].length > CARD_ENTRY_NOTES_MAX_LENGTH) {
+    return undefined;
+  }
+  return trimmed === '' ? null : trimmed;
 }
 
 function isUuid(value: unknown): value is string {
@@ -127,6 +152,7 @@ export function createCollectionHandlers(
       const quantity = readBodyField(body, 'quantity');
       const condition = readBodyField(body, 'condition');
       const language = readBodyField(body, 'language');
+      const notes = normalizeNotes(readBodyField(body, 'notes'));
 
       if (!isUuid(cardId)) {
         return apiError(request, 400, MESSAGES.cardId);
@@ -147,6 +173,9 @@ export function createCollectionHandlers(
       }
       if (!isOneOf(language, CARD_LANGUAGES)) {
         return apiError(request, 400, MESSAGES.language);
+      }
+      if (notes === undefined) {
+        return apiError(request, 400, MESSAGES.notes);
       }
 
       const catalogueCard = findMockCard(cardId);
@@ -169,7 +198,7 @@ export function createCollectionHandlers(
         condition,
         language,
         gradingNote: null,
-        notes: null,
+        notes,
         addedAt: now,
         updatedAt: now,
         card: catalogueCard.card,

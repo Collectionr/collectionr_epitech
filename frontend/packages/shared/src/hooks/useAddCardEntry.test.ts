@@ -75,6 +75,21 @@ describe('useAddCardEntry', () => {
     expect(page?.items[1]).toEqual(EXISTING);
   });
 
+  it('reprend les notes dans la ligne affichée, et null sans notes', async () => {
+    const { queryClient, result } = harnessWithPendingAdds(2);
+
+    act(() =>
+      result.current.mutate({ ...VARIABLES, entry: { ...VARIABLES.entry, notes: 'Signée' } }),
+    );
+    await waitFor(() => expect(cachedEntries(queryClient)?.items).toHaveLength(2));
+    act(() => result.current.mutate(VARIABLES));
+    await waitFor(() => expect(cachedEntries(queryClient)?.items).toHaveLength(3));
+
+    const [withoutNotes, withNotes] = cachedEntries(queryClient)?.items ?? [];
+    expect(withNotes?.notes).toBe('Signée');
+    expect(withoutNotes?.notes).toBeNull();
+  });
+
   it('donne à la ligne l’identifiant renvoyé par l’API, sans perdre la carte', async () => {
     const { queryClient, responses, result } = harnessWithPendingAdds(1);
     const created = cardEntry({ id: '08360273-6e4a-48d5-abec-a54c809790e4', quantity: 2 });

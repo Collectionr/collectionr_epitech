@@ -94,7 +94,7 @@ export function useAddCardEntry() {
         condition: entry.condition,
         language: entry.language,
         gradingNote: null,
-        notes: null,
+        notes: entry.notes ?? null,
         addedAt: now,
         updatedAt: now,
         ...preview,

@@ -9,7 +9,10 @@ function apiError(status: number) {
 
 describe('translateAddCardError', () => {
   it.each([
-    [apiError(400), 'Ces informations ont été refusées. Vérifiez la carte, l’état et la quantité.'],
+    [
+      apiError(400),
+      'Ces informations ont été refusées. Vérifiez la carte, l’état, la quantité et les notes.',
+    ],
     [apiError(404), 'Cette carte ou cette collection n’existe plus. Rechargez la page.'],
     [apiError(429), 'Trop de tentatives. Réessayez dans quelques minutes.'],
     [apiError(503), 'Le service est momentanément indisponible. Réessayez dans quelques minutes.'],
