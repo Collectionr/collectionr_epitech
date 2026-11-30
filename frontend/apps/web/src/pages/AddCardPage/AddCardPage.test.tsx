@@ -232,6 +232,61 @@ describe('AddCardPage', () => {
     );
   });
 
+  /** Lance un ajout tenu en attente, puis quitte la page par « Annuler » avant la réponse. */
+  async function addThenLeave() {
+    let settle: { resolve: (entry: CardEntry) => void; reject: (error: unknown) => void } | null =
+      null;
+    const { router } = await renderPage({
+      addCard: () =>
+        new Promise<CardEntry>((resolve, reject) => {
+          settle = { resolve, reject };
+        }),
+    });
+    fireEvent.change(await collectionField(), { target: { value: 'c2' } });
+    await chooseCharizard();
+    fireEvent.change(screen.getByRole('combobox', { name: /^État/ }), { target: { value: 'LP' } });
+    fireEvent.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(settle).not.toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Annuler' }));
+    await screen.findByText('Page précédente');
+
+    return {
+      router,
+      resolve: (entry: CardEntry) => act(() => settle?.resolve(entry)),
+      reject: (error: unknown) => act(() => settle?.reject(error)),
+    };
+  }
+
+  it('signale l’échec d’un ajout même après avoir quitté la page', async () => {
+    const { reject } = await addThenLeave();
+
+    await reject(new ApiError({ status: 404, code: 'Not Found', message: 'Card not found' }));
+
+    await waitFor(() =>
+      expect(toastStore.getState().toasts[0]).toMatchObject({
+        severity: 'error',
+        message: 'Cette carte ou cette collection n’existe plus. Rechargez la page.',
+      }),
+    );
+  });
+
+  it('confirme un ajout et mémorise la collection même après avoir quitté la page', async () => {
+    const { resolve, router } = await addThenLeave();
+
+    await resolve(createdEntry());
+
+    await waitFor(() =>
+      expect(toastStore.getState().toasts[0]).toMatchObject({
+        severity: 'success',
+        message: 'Dracaufeu ajoutée à “Doubles à échanger”',
+      }),
+    );
+    expect(readLastCollection(TEST_USER.id)).toBe('c2');
+    act(() => toastStore.getState().toasts[0]?.action?.onAction());
+    await waitFor(() => expect(router.state.location.pathname).toBe('/collections/c2'));
+  });
+
   it('garde la saisie et explique l’échec quand l’ajout est refusé', async () => {
     await renderPage({
       addCard: async () => {

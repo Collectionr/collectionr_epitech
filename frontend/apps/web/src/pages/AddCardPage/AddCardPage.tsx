@@ -147,14 +147,18 @@ export function AddCardPage() {
     if (card === null || collection === undefined) {
       return;
     }
-    addCard.mutate(
-      {
+    // La promesse de `mutateAsync` aboutit même si la page est quittée pendant l'envoi (Sidebar,
+    // « Annuler ») : le toast et la dernière collection ne sont jamais perdus, contrairement aux
+    // callbacks de `mutate()`, ignorés après le démontage. Les mises à jour d'état de la page sont
+    // alors sans effet.
+    void addCard
+      .mutateAsync({
         collectionId,
         entry: { cardId: card.card.id, quantity, condition, language },
         preview: { card: card.card, set: card.set, variant: null },
-      },
-      {
-        onSuccess: () => {
+      })
+      .then(
+        () => {
           if (user !== null) {
             writeLastCollection(user.id, collectionId);
           }
@@ -169,11 +173,10 @@ export function AddCardPage() {
           setValues({ collectionId, condition, language, quantity: INITIAL_VALUES.quantity });
           focusSearchAfterAdd.current = true;
         },
-        onError: (error) => {
+        (error: unknown) => {
           toast.error(translateAddCardError(error));
         },
-      },
-    );
+      );
   }
 
   return (
