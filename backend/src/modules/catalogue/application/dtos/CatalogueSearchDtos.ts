@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import type { CardSearchResult } from '../../domain/entities/CardSearchResult';
+import { MIN_NUMBER_TERM_LENGTH } from '../../domain/value-objects/CardCatalogueSearch';
 import {
   DEFAULT_SEARCH_LIMIT,
   MAX_SEARCH_LIMIT,
@@ -16,7 +17,7 @@ const GENERAL_TERM_DESCRIPTION = `At least ${MIN_SEARCH_TERM_LENGTH} characters,
 export class SearchCardsQueryDto {
   @ApiPropertyOptional({
     example: 'charizard',
-    minLength: 1,
+    minLength: MIN_NUMBER_TERM_LENGTH,
     maxLength: MAX_SEARCH_TERM_LENGTH,
     pattern: GENERAL_TERM_PATTERN,
     description:
@@ -32,7 +33,7 @@ export class SearchCardsQueryDto {
 
   @ApiPropertyOptional({
     example: 'chariz',
-    minLength: 1,
+    minLength: MIN_NUMBER_TERM_LENGTH,
     maxLength: MAX_SEARCH_TERM_LENGTH,
     pattern: GENERAL_TERM_PATTERN,
     description:
@@ -53,6 +54,8 @@ export class SearchCardsQueryDto {
 
   @ApiPropertyOptional({
     example: 'Charizard',
+    minLength: MIN_SEARCH_TERM_LENGTH,
+    maxLength: MAX_SEARCH_TERM_LENGTH,
     description: 'Partial card name in English or French.',
   })
   @IsOptional()
@@ -61,7 +64,12 @@ export class SearchCardsQueryDto {
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
   name?: string;
 
-  @ApiPropertyOptional({ example: 'Darkness Ablaze', description: 'Partial set name or set code.' })
+  @ApiPropertyOptional({
+    example: 'Darkness Ablaze',
+    minLength: MIN_SEARCH_TERM_LENGTH,
+    maxLength: MAX_SEARCH_TERM_LENGTH,
+    description: 'Partial set name or set code.',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(MAX_SEARCH_TERM_LENGTH)
@@ -70,6 +78,8 @@ export class SearchCardsQueryDto {
 
   @ApiPropertyOptional({
     example: '006',
+    minLength: MIN_NUMBER_TERM_LENGTH,
+    maxLength: MAX_SEARCH_TERM_LENGTH,
     description:
       'Partial or exact printed card number, preserved as text so leading zeros remain. ' +
       'Without q/query, a number equal to the term comes before a number that only contains it, ' +

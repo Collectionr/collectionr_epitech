@@ -14,7 +14,9 @@ import {
   DEFAULT_SEARCH_LIMIT,
   MAX_SEARCH_LIMIT,
   MAX_SEARCH_TERM_LENGTH,
+  MIN_SEARCH_TERM_LENGTH,
 } from '../../src/modules/catalogue/domain/value-objects/CardNameSearch';
+import { MIN_NUMBER_TERM_LENGTH } from '../../src/modules/catalogue/domain/value-objects/CardCatalogueSearch';
 import type { CardSearchResponseDto } from '../../src/modules/catalogue/application/dtos/CatalogueSearchDtos';
 
 const RESULT: CardSearchResult = {
@@ -162,10 +164,14 @@ describe('Catalogue search (e2e and OpenAPI)', () => {
         'name' in parameter && parameter.name === name ? [parameter.schema] : [],
       )[0];
 
-    // name, set and number apply the same maximum but do not document it (unchanged here).
-    for (const name of ['q', 'query']) {
+    for (const name of ['q', 'query', 'name', 'set', 'number']) {
       expect(schemaOf(name)).toMatchObject({ maxLength: MAX_SEARCH_TERM_LENGTH });
     }
+    expect(schemaOf('name')).toMatchObject({ minLength: MIN_SEARCH_TERM_LENGTH });
+    expect(schemaOf('set')).toMatchObject({ minLength: MIN_SEARCH_TERM_LENGTH });
+    // A number (and a single-digit general term) can be one character long.
+    expect(schemaOf('number')).toMatchObject({ minLength: MIN_NUMBER_TERM_LENGTH });
+    expect(schemaOf('q')).toMatchObject({ minLength: MIN_NUMBER_TERM_LENGTH });
     expect(schemaOf('limit')).toMatchObject({
       minimum: 1,
       maximum: MAX_SEARCH_LIMIT,

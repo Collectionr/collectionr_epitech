@@ -82,6 +82,22 @@ describe('CardCatalogueSearch', () => {
     expect(() => CardCatalogueSearch.create({ query: '   ' })).toThrow(InvalidCardSearchError);
   });
 
+  describe('control and invisible characters (same rule as CardNameSearch)', () => {
+    const criteria = ['query', 'name', 'set', 'number'] as const;
+
+    it.each([
+      ['a control character', 'Pika\u0000chu'],
+      ['a zero-width character', 'Pika\u200bchu'],
+      ['a line separator', 'Pika\u2028chu'],
+    ])('refuses %s in every criterion', (_label, term) => {
+      for (const criterion of criteria) {
+        expect(() => CardCatalogueSearch.create({ [criterion]: term })).toThrow(
+          'must not contain control or invisible characters',
+        );
+      }
+    });
+  });
+
   it('rejects invalid terms and limits', () => {
     expect(() => CardCatalogueSearch.create({ query: 'a' })).toThrow(InvalidCardSearchError);
     expect(() => CardCatalogueSearch.create({ query: 'Pika\u0000chu' })).toThrow(

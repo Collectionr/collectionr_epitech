@@ -1,7 +1,8 @@
 // Real HTTP (AppModule + configureApp, infrastructure doubles of createAuthTestApp): the headers that
-// leave the catalogue search, on success and on every kind of error. The global rate limit is set to
-// 4 requests so that the 5th one is a 429; the tests below run in order and count on it.
-process.env.THROTTLE_LIMIT = '4';
+// leave the catalogue search, on success and on the errors raised by the pipe, the use case and the
+// repository. The rate limit (429) has its own file: it needs its own counter. The limit is set high
+// here so that no test of this file can be limited, whatever their order.
+process.env.THROTTLE_LIMIT = '100000';
 
 import { createAuthTestApp } from '../auth/AuthTestDoubles';
 import type { AuthTestContext } from '../auth/AuthTestDoubles';
@@ -79,14 +80,5 @@ describe('Catalogue search: Cache-Control on success and on errors (e2e)', () =>
     const body = response.json<StandardErrorResponse>();
     expect(body).toMatchObject({ statusCode: 500, message: 'An internal error occurred' });
     expect(JSON.stringify(body)).not.toContain('ECONNREFUSED');
-  });
-
-  it('refuses the cache when the rate limit answers (429, rejected by a guard before the handler)', async () => {
-    const response = await context.app.inject({ method: 'GET', url: `${SEARCH_URL}?q=pikachu` });
-
-    expect(response.statusCode).toBe(429);
-    expect(response.headers['cache-control']).toBe('no-store');
-    expect(response.json<StandardErrorResponse>().statusCode).toBe(429);
-    expect(search).not.toHaveBeenCalled();
   });
 });

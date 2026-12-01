@@ -1,16 +1,16 @@
 import { InvalidCardSearchError } from '../errors/InvalidCardSearchError';
 import {
   DEFAULT_SEARCH_LIMIT,
+  FORBIDDEN_CHARACTERS,
   MAX_SEARCH_LIMIT,
   MAX_SEARCH_TERM_LENGTH,
   MIN_SEARCH_TERM_LENGTH,
 } from './CardNameSearch';
 
-const FORBIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 // A single ASCII digit is a usable query (card number 4, 9...); a single letter is not.
 const SINGLE_DIGIT = /^[0-9]$/;
 // A printed number can be a single character, unlike a name or a set.
-const MIN_NUMBER_TERM_LENGTH = 1;
+export const MIN_NUMBER_TERM_LENGTH = 1;
 
 export type CatalogueSearchLanguage = 'en' | 'fr';
 
