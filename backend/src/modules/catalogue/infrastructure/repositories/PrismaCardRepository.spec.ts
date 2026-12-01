@@ -1,3 +1,4 @@
+import { Prisma } from '../../../../generated/prisma/client.js';
 import type { PrismaClient } from '../../../../generated/prisma/client.js';
 import { CardNameSearch } from '../../domain/value-objects/CardNameSearch';
 import { CardCatalogueSearch } from '../../domain/value-objects/CardCatalogueSearch';
@@ -84,14 +85,18 @@ function buildRecord(overrides: Partial<CardRecord> = {}): CardRecord {
   };
 }
 
-function buildRepository(overrides: { findUnique?: jest.Mock; findMany?: jest.Mock } = {}) {
+function buildRepository(
+  overrides: { findUnique?: jest.Mock; findMany?: jest.Mock; queryRaw?: jest.Mock } = {},
+) {
   const findUnique = overrides.findUnique ?? jest.fn().mockResolvedValue(null);
   const findMany = overrides.findMany ?? jest.fn().mockResolvedValue([]);
+  const queryRaw = overrides.queryRaw ?? jest.fn().mockResolvedValue([]);
   const repository = new PrismaCardRepository({
     card: { findUnique, findMany },
+    $queryRaw: queryRaw,
   } as unknown as PrismaClient);
 
-  return { repository, findUnique, findMany };
+  return { repository, findUnique, findMany, queryRaw };
 }
 
 describe('PrismaCardRepository', () => {
@@ -398,63 +403,145 @@ describe('PrismaCardRepository', () => {
   });
 
   describe('search', () => {
-    it('builds a general autocomplete query across names, number and set', async () => {
-      const { repository, findMany } = buildRepository();
+    it('runs one parameterized query and maps each row, with rarity and category', async () => {
+      const { repository, queryRaw } = buildRepository({
+        queryRaw: jest.fn().mockResolvedValue([
+          {
+            id: CARD_ID,
+            tcgdexId: 'swsh3-20',
+            number: '20',
+            nameEn: 'Charizard VMAX',
+            nameFr: 'Dracaufeu VMAX',
+            category: 'Pokemon',
+            rarity: 'Holo Rare VMAX',
+            imageUrlEn: 'https://assets.tcgdex.net/en/swsh/swsh3/20',
+            imageUrlFr: null,
+            setId: SET_ID,
+            setTcgdexId: 'swsh3',
+            setNameEn: 'Darkness Ablaze',
+            setNameFr: null,
+            abbreviationOfficial: 'DAA',
+            abbreviationFr: null,
+          },
+        ]),
+      });
 
-      await repository.search(CardCatalogueSearch.create({ query: 'chariz', limit: 8 }));
+      const cards = await repository.search(CardCatalogueSearch.create({ query: 'chariz' }));
 
-      expect(findMany).toHaveBeenCalledWith({
-        where: {
-          OR: [
-            { nameEn: { contains: 'chariz', mode: 'insensitive' } },
-            { nameFr: { contains: 'chariz', mode: 'insensitive' } },
-            { number: { contains: 'chariz', mode: 'insensitive' } },
-            { tcgdexId: { contains: 'chariz', mode: 'insensitive' } },
-            {
-              set: {
-                OR: [
-                  { nameEn: { contains: 'chariz', mode: 'insensitive' } },
-                  { nameFr: { contains: 'chariz', mode: 'insensitive' } },
-                  { abbreviationOfficial: { contains: 'chariz', mode: 'insensitive' } },
-                  { abbreviationFr: { contains: 'chariz', mode: 'insensitive' } },
-                  { tcgdexId: { contains: 'chariz', mode: 'insensitive' } },
-                ],
-              },
-            },
-          ],
-        },
-        select: {
-          id: true,
-          tcgdexId: true,
-          number: true,
-          nameEn: true,
-          nameFr: true,
-          imageUrlEn: true,
-          imageUrlFr: true,
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+      expect(cards).toEqual([
+        {
+          id: CARD_ID,
+          tcgdexId: 'swsh3-20',
+          number: '20',
+          nameEn: 'Charizard VMAX',
+          nameFr: 'Dracaufeu VMAX',
+          category: 'Pokemon',
+          rarity: 'Holo Rare VMAX',
+          imageUrlEn: 'https://assets.tcgdex.net/en/swsh/swsh3/20',
+          imageUrlFr: null,
           set: {
-            select: {
-              id: true,
-              tcgdexId: true,
-              nameEn: true,
-              nameFr: true,
-              abbreviationOfficial: true,
-              abbreviationFr: true,
-            },
+            id: SET_ID,
+            tcgdexId: 'swsh3',
+            nameEn: 'Darkness Ablaze',
+            nameFr: null,
+            abbreviationOfficial: 'DAA',
+            abbreviationFr: null,
           },
         },
-        take: 8,
-        orderBy: [{ nameEn: 'asc' }, { tcgdexId: 'asc' }],
-      });
+      ]);
     });
 
-    it('combines name, set and number filters directly in PostgreSQL', async () => {
-      const { repository, findMany } = buildRepository();
+    it('keeps a missing rarity as null', async () => {
+      const { repository } = buildRepository({
+        queryRaw: jest.fn().mockResolvedValue([
+          {
+            id: CARD_ID,
+            tcgdexId: 'swsh3-20',
+            number: '20',
+            nameEn: 'Charizard VMAX',
+            nameFr: null,
+            category: 'Trainer',
+            rarity: null,
+            imageUrlEn: null,
+            imageUrlFr: null,
+            setId: SET_ID,
+            setTcgdexId: 'swsh3',
+            setNameEn: 'Darkness Ablaze',
+            setNameFr: null,
+            abbreviationOfficial: null,
+            abbreviationFr: null,
+          },
+        ]),
+      });
+
+      const [card] = await repository.search(CardCatalogueSearch.create({ name: 'Charizard' }));
+
+      expect(card.rarity).toBeNull();
+      expect(card.category).toBe('Trainer');
+    });
+
+    // What is sent to PostgreSQL: a Prisma.Sql (text with placeholders + separate values), never a string.
+    function sentQuery(queryRaw: jest.Mock): Prisma.Sql {
+      const [query] = queryRaw.mock.calls[0] as [unknown];
+      expect(query).toBeInstanceOf(Prisma.Sql);
+      return query as Prisma.Sql;
+    }
+
+    it('sends every criterion to PostgreSQL as a bound value, none in the SQL text', async () => {
+      const { repository, queryRaw } = buildRepository();
 
       await repository.search(
-        CardCatalogueSearch.create({ name: 'Pikachu', set: 'Base', number: '006' }),
+        CardCatalogueSearch.create({
+          query: 'Mewtwo',
+          name: 'Pikachu',
+          set: 'Base',
+          number: 'TG06',
+          language: 'fr',
+          limit: 7,
+        }),
       );
 
-      expect(findMany).toHaveBeenCalledTimes(1);
+      const query = sentQuery(queryRaw);
+      // Removing a filter from the query would remove its value here.
+      expect(query.values).toEqual(
+        expect.arrayContaining(['%Mewtwo%', 'Mewtwo%', '%Pikachu%', '%Base%', '%TG06%', 'TG06']),
+      );
+      expect(query.values.at(-1)).toBe(7);
+      for (const typed of ['Mewtwo', 'Pikachu', 'Base', 'TG06']) {
+        expect(query.sql).not.toContain(typed);
+      }
+      expect(query.sql).toContain('COALESCE(c."nameFr", c."nameEn")');
+    });
+
+    it.each([
+      ['a percent sign', '100%', '100\\%'],
+      ['an underscore', 'Mr_Mime', 'Mr\\_Mime'],
+      ['a backslash', 'a\\b', 'a\\\\b'],
+    ])(
+      'searches %s as plain text, in the general term and in each filter',
+      async (_label, term, escaped) => {
+        const { repository, queryRaw } = buildRepository();
+
+        await repository.search(
+          CardCatalogueSearch.create({ query: term, name: term, set: term, number: term }),
+        );
+
+        const { values } = sentQuery(queryRaw);
+        expect(values).toContain(`%${escaped}%`);
+        expect(values).not.toContain(`%${term}%`);
+      },
+    );
+
+    it('keeps text typed by the user from becoming SQL', async () => {
+      const { repository, queryRaw } = buildRepository();
+      const hostile = "x'); DROP TABLE cards; --";
+
+      await repository.search(CardCatalogueSearch.create({ query: hostile, name: hostile }));
+
+      const query = sentQuery(queryRaw);
+      expect(query.sql).not.toMatch(/DROP|x'\)/);
+      expect(query.values).toContain(`%${hostile}%`);
     });
 
     it('returns an empty list when no card matches', async () => {
@@ -463,6 +550,16 @@ describe('PrismaCardRepository', () => {
       await expect(
         repository.search(CardCatalogueSearch.create({ query: 'zzzz' })),
       ).resolves.toEqual([]);
+    });
+
+    it('propagates database errors', async () => {
+      const { repository } = buildRepository({
+        queryRaw: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+      });
+
+      await expect(
+        repository.search(CardCatalogueSearch.create({ query: 'pika' })),
+      ).rejects.toThrow('ECONNREFUSED');
     });
   });
 });

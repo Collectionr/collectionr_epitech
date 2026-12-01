@@ -7,6 +7,10 @@ import {
 } from './CardNameSearch';
 
 const FORBIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// A single ASCII digit is a usable query (card number 4, 9...); a single letter is not.
+const SINGLE_DIGIT = /^[0-9]$/;
+// A printed number can be a single character, unlike a name or a set.
+const MIN_NUMBER_TERM_LENGTH = 1;
 
 export type CatalogueSearchLanguage = 'en' | 'fr';
 
@@ -50,11 +54,22 @@ export class CardCatalogueSearch {
       );
     }
 
-    for (const term of [query, name, set, number]) {
+    const terms: readonly { readonly value: string | null; readonly minimumLength: number }[] = [
+      {
+        value: query,
+        minimumLength:
+          query !== null && SINGLE_DIGIT.test(query)
+            ? MIN_NUMBER_TERM_LENGTH
+            : MIN_SEARCH_TERM_LENGTH,
+      },
+      { value: name, minimumLength: MIN_SEARCH_TERM_LENGTH },
+      { value: set, minimumLength: MIN_SEARCH_TERM_LENGTH },
+      { value: number, minimumLength: MIN_NUMBER_TERM_LENGTH },
+    ];
+    for (const { value: term, minimumLength } of terms) {
       if (term === null) {
         continue;
       }
-      const minimumLength = term === number ? 1 : MIN_SEARCH_TERM_LENGTH;
       if (term.length < minimumLength || term.length > MAX_SEARCH_TERM_LENGTH) {
         throw new InvalidCardSearchError(
           `The search term must be between ${minimumLength} and ${MAX_SEARCH_TERM_LENGTH} characters long`,
