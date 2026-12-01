@@ -68,8 +68,8 @@ jobs:
 
       - name: Run unit tests with coverage (>= 40%)
         run: npm run test:cov
-      
-      - name: Build application 
+
+      - name: Build application
         run: npm run build
   notify-failure:
         name: Notify Discord on failure
@@ -99,4 +99,4 @@ jobs:
                   {name: "Logs", value: $url, inline: false}
                 ]}]}' | curl -fsS -H "Content-Type: application/json" -X \
                 POST -d @- "$DISCORD_WEBHOOK_URL"
-  
+

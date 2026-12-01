@@ -1,33 +1,33 @@
 name: Security CI - Gitleaks
 
-on: 
+on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    branches: 
+    branches:
       - dev
       - main
 
-permissions: 
+permissions:
   contents: read
 
-concurrency: 
+concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-jobs: 
-  gitleaks: 
-    name: Gitleaks Scan 
+jobs:
+  gitleaks:
+    name: Gitleaks Scan
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    steps: 
+    steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with: 
+        with:
           fetch-depth: 0
-           
+
       - name: Run Gitleaks
         uses: gitleaks/gitleaks-action@v3
-        env: 
+        env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
   notify-failure:

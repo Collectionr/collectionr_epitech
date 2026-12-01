@@ -20,6 +20,7 @@ Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installati
 9. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
 10. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
 11. [Sécurité CI/CD — Gitleaks et Fail-Fast](#sécurité-cicd--gitleaks-et-fail-fast)
+12. [CI / CD](#ci--cd)
 
 ---
 
@@ -358,3 +359,20 @@ En cas de détection d'un secret dans les commits de la Pull Request :
 1. Le job `gitleaks` échoue immédiatement (`exit code: 1`).
 2. GitHub Actions annule/ignore (`SKIPPED`) les jobs applicatifs dépendants.
 3. Aucune ressource de calcul n'est gaspillée (pas de lint, pas de build, pas de tests).
+
+## CI / CD
+
+Les pipelines GitHub Actions sont définis dans `.github/workflows/` et se déclenchent sur les **Pull Requests** vers `dev` et `main` (`opened`, `synchronize`, `reopened`, `ready_for_review`).
+
+| Workflow | Nom | Déclencheur (`paths`) | Jobs |
+|---|---|---|---|
+| `backend-ci.yaml` | Backend CI NestJs | `backend/**` | `gitleaks`, `backend`, `notify-failure` |
+| `frontend-ci.yaml` | Frontend CI React | `frontend/**` | `gitleaks`, `frontend`, `notify-failure` |
+| `worker-ocr-ci.yaml` | Worker OCR CI Python | `microservices/worker-ocr/**` | `gitleaks`, `worker-ocr`, `notify-failure` |
+| `worker-tcg-ci.yaml` | Worker TCG CI Python | `microservices/tcg/**` | `gitleaks`, `worker-tcg`, `notify-failure` |
+| `security-ci.yaml` | Security CI - Gitleaks | Tous les fichiers | `gitleaks`, `notify-failure` |
+
+Fonctionnement commun :
+- **Fail-fast sécurité (`gitleaks`)** : scan de secrets exécuté en premier avant les jobs applicatifs.
+- **Alerting (`notify-failure`)** : notification automatique en cas d'échec d'un pipeline.
+- **Formatage YAML** : indentation de **2 espaces**, sans tabulations ni espaces en fin de ligne, avec un saut de ligne final.

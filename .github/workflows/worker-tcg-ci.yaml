@@ -102,4 +102,4 @@ jobs:
                   {name: "Logs", value: $url, inline: false}
                 ]}]}' | curl -fsS -H "Content-Type: application/json" -X \
                 POST -d @- "$DISCORD_WEBHOOK_URL"
-  
+
