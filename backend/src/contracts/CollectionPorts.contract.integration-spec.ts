@@ -228,11 +228,10 @@ describe('PrismaCollectionRepository - what only the real store proves (COLLR-41
       repository.addCardEntry(createEntry()),
     ]);
 
-    expect(entries[0].id).not.toBe(entries[1].id);
     const stored = await prisma.cardEntry.findMany({
       where: { collectionId: collection.id, cardId: seeded.cardId },
     });
-    expect(stored).toHaveLength(2);
+    expect(stored.map((row) => row.id).sort()).toEqual(entries.map((entry) => entry.id).sort());
   });
 
   it('reports CardNotFoundError (not a database error) for a card of another licence', async () => {

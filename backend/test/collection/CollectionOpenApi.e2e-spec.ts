@@ -118,6 +118,16 @@ describe('Collections OpenAPI document (e2e)', () => {
     expect(operation?.responses?.[429]).toBeDefined();
     expect(operation?.requestBody).toBeDefined();
 
+    const created = operation?.responses?.[201] as
+      { content?: Record<string, { example?: unknown }> } | undefined;
+    const example = created?.content?.['application/json']?.example;
+    expect(example).toBeDefined();
+    expect(example).toMatchObject({
+      quantity: 2,
+      condition: 'NM',
+      language: 'fr',
+    });
+
     const requestBody = operation?.requestBody as
       { content?: Record<string, { examples?: Record<string, unknown> }> } | undefined;
     expect(requestBody?.content?.['application/json']?.examples).toHaveProperty('cardWithPrinting');

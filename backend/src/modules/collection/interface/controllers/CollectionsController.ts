@@ -255,8 +255,7 @@ export class CollectionsController {
     description:
       'No such collection (or someone else’s); card or printing unknown, or card from another licence',
   })
-  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
-  @ApiTooManyRequestsResponse({ description: 'Too many requests; retry after the response delay' })
+  @ApiTooManyRequestsResponse({ description: 'Too many requests, see Retry-After' })
   async addCard(
     @CurrentUser() currentUser: AuthenticatedUser,
     @Param('id') id: string,
