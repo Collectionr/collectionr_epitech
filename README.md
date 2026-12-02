@@ -63,6 +63,7 @@ Les rapports HTML sont écrits dans `frontend/coverage/` (ignoré par Git) :
 | Contribuer : branches, commits, PR, CI | [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) |
 | Cacher une fonctionnalité pas finie | [docs/conventions/feature-flags.md](./docs/conventions/feature-flags.md) |
 | Format des logs et `job_id` | [docs/conventions/logs.md](./docs/conventions/logs.md) |
+| Faire une demande au DevOps (accès, aide, config, secret) | [docs/conventions/demandes-devops.md](./docs/conventions/demandes-devops.md) |
 
 ## Licence
 
