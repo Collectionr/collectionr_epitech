@@ -14,7 +14,7 @@ Un ticket Jira dans le projet **COLLR** :
 |---|---|
 | Type | Tâche |
 | Titre | `[TYPE] description courte` (types au §2) |
-| Parent | Epic **Demandes DevOps** |
+| Parent | Epic **[DevOps] Demandes** |
 | Étiquette | Le type, en minuscules : `badge`, `aide`, `config` ou `secret` |
 | Responsable | Lead DevOps |
 | Version, story points | Aucun : ces demandes ne font partie d'aucun jalon |
@@ -67,6 +67,6 @@ double…), le DevOps explique pourquoi en commentaire avant de clôturer.
 
 | Je veux… | Filtre Jira |
 |---|---|
-| Voir les demandes en attente (DevOps) | Epic **Demandes DevOps** et statut différent de « Terminé » |
+| Voir les demandes en attente (DevOps) | Epic **[DevOps] Demandes** et statut différent de « Terminé » |
 | Voir le registre des accès donnés | Étiquette `badge` et statut « Terminé » |
-| Suivre mes propres demandes | Epic **Demandes DevOps** et rapporteur = moi |
+| Suivre mes propres demandes | Epic **[DevOps] Demandes** et rapporteur = moi |
