@@ -372,7 +372,7 @@ Le badge est un certificat **gratuit**, signé par le cluster lui-même. Il cont
 | Groupe | Pour qui | Droits (`devops/k3s/rbac-equipe.yaml`) |
 |---|---|---|
 | `dev` | Back, Front, IA | Lecture seule dans `development` : Pods, logs, tunnels. **Pas** les Secrets, aucune modification, pas d'`exec` |
-| `devops` | Cloud / DevOps | Tous les droits |
+| `devops` | Cloud / DevOps, et le chef de projet (admin de secours) | Tous les droits |
 
 On ne modifie **jamais** l'application à la main dans le cluster : les changements passent par une PR et la CI/CD.
 Le badge sert à **observer** (dev) ou à **intervenir sur un incident** (devops).
@@ -405,7 +405,7 @@ Joins `lea.csr` au ticket (fichier public, sans secret). **Ne joins jamais `lea.
 **3. DevOps : vérifier, puis signer.** Avant de signer, vérifier dans le ticket :
 
 1. **L'auteur du ticket est bien la personne** du prénom demandé (son compte Jira prouve son identité).
-2. **Le groupe correspond à son équipe** : `dev` pour Back / Front / IA, `devops` pour Cloud / DevOps. Le script affiche
+2. **Le groupe correspond à son équipe** : `dev` pour Back / Front / IA, `devops` pour Cloud / DevOps et l'admin de secours. Le script affiche
    le groupe inscrit dans la demande : si ce n'est pas le bon, répondre `N` et demander une nouvelle demande dans le ticket.
 3. **Le contexte est le bon cluster** : le script refuse `k3d-…` et affiche le cluster actif.
 
@@ -450,6 +450,9 @@ KUBECONFIG=~/.kube/collectionr/lea.kubeconfig kubectl auth can-i get secrets
 
 - Le badge est **valable 90 jours**. Pour le renouveler : supprimer `~/.kube/collectionr/lea.*`, puis ouvrir un nouveau ticket `[BADGE]`.
 - Kubernetes **ne sait pas révoquer** un badge : à son départ, celui d'un membre **expire tout seul** au bout de 90 jours au plus.
+- **Admin de secours** : le chef de projet a aussi un badge `devops`, à n'utiliser que si l'équipe DevOps n'est pas
+  disponible (incident, absence, fin de projet). Il peut ainsi signer les nouveaux badges et renouveler le sien : l'accès
+  au cluster ne dépend jamais des seuls membres de l'équipe DevOps.
 
 ### Erreurs fréquentes
 
