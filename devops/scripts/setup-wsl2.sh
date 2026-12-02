@@ -120,17 +120,62 @@ echo ""
 echo "=== 7. Configuration du kubeconfig ==="
 mkdir -p "$HOME/.kube"
 
+# Copie lisible du kubeconfig de K3s (le fichier d'origine appartient a root).
+# mktemp cree le fichier avec les droits 600 : il n'est lisible que par toi.
+K3S_KUBECONFIG="$(mktemp)"
+sudo cat /etc/rancher/k3s/k3s.yaml > "$K3S_KUBECONFIG"
+
+# K3s nomme tout "default" (cluster, utilisateur, contexte) : on renomme en "collectionr" dans la copie,
+# pour ne jamais entrer en conflit avec un autre cluster et savoir tout de suite ou l'on travaille.
+sed -i \
+    -e 's/^\([[:space:]]*-\{0,1\}[[:space:]]*name:[[:space:]]*\)default$/\1collectionr/' \
+    -e 's/^\([[:space:]]*cluster:[[:space:]]*\)default$/\1collectionr/' \
+    -e 's/^\([[:space:]]*user:[[:space:]]*\)default$/\1collectionr/' \
+    -e 's/^current-context:[[:space:]]*default$/current-context: collectionr/' \
+    "$K3S_KUBECONFIG"
+K3S_SERVER="$(kubectl config view --kubeconfig "$K3S_KUBECONFIG" -o jsonpath='{.clusters[?(@.name=="collectionr")].cluster.server}')"
+if [ -z "$K3S_SERVER" ]; then
+    rm -f "$K3S_KUBECONFIG"
+    echo "ERREUR : le renommage du kubeconfig de K3s en \"collectionr\" a echoue. Ton fichier n'a pas ete modifie."
+    exit 1
+fi
+
 if [ -f "$HOME/.kube/config" ]; then
     BACKUP_FILE="$HOME/.kube/config.backup.$(date +%Y%m%d%H%M%S)"
     echo "Un fichier kubeconfig existe deja. Sauvegarde en cours..."
     cp "$HOME/.kube/config" "$BACKUP_FILE"
     echo "OK - backup cree : $BACKUP_FILE"
+
+    # Tout se prepare sur une copie : ton fichier n'est remplace qu'a la fin, une fois la fusion reussie.
+    EXISTING_KUBECONFIG="$(mktemp)"
+    cp "$HOME/.kube/config" "$EXISTING_KUBECONFIG"
+
+    # Ancienne installation : un "default" qui pointe vers CE K3s est l'ancien nom de "collectionr", on le retire.
+    # Un "default" qui pointe ailleurs est un autre cluster : on n'y touche pas.
+    OLD_SERVER="$(kubectl config view --kubeconfig "$EXISTING_KUBECONFIG" -o jsonpath='{.clusters[?(@.name=="default")].cluster.server}')"
+    if [ "$OLD_SERVER" = "$K3S_SERVER" ]; then
+        kubectl config delete-context default --kubeconfig "$EXISTING_KUBECONFIG" > /dev/null 2>&1 || true
+        kubectl config delete-cluster default --kubeconfig "$EXISTING_KUBECONFIG" > /dev/null 2>&1 || true
+        kubectl config delete-user default --kubeconfig "$EXISTING_KUBECONFIG" > /dev/null 2>&1 || true
+        echo "OK - ancien contexte \"default\" de K3s remplace par \"collectionr\"."
+    fi
+
+    # Fusion : K3s est AJOUTE a tes contextes existants (k3d, Docker Desktop...), au lieu de les ecraser.
+    # K3s est lu en premier : une ancienne entree "collectionr" est remplacee par celle-ci, a jour.
+    MERGED_KUBECONFIG="$(mktemp)"
+    KUBECONFIG="$K3S_KUBECONFIG:$EXISTING_KUBECONFIG" kubectl config view --flatten > "$MERGED_KUBECONFIG"
+    mv "$MERGED_KUBECONFIG" "$HOME/.kube/config"
+    rm -f "$K3S_KUBECONFIG" "$EXISTING_KUBECONFIG"
+    echo "OK - contexte K3s ajoute a tes contextes existants."
+else
+    mv "$K3S_KUBECONFIG" "$HOME/.kube/config"
 fi
 
-sudo cp /etc/rancher/k3s/k3s.yaml "$HOME/.kube/config"
-sudo chown "$USER":"$USER" "$HOME/.kube/config"
 chmod 600 "$HOME/.kube/config"
-echo "OK - kubeconfig configure et securise (droits 600)."
+kubectl config use-context collectionr --kubeconfig "$HOME/.kube/config" > /dev/null
+echo "OK - kubeconfig configure et securise (droits 600), contexte actif : collectionr."
+echo "Contextes disponibles :"
+kubectl config get-contexts --kubeconfig "$HOME/.kube/config" -o name
 
 echo ""
 echo "=== 8. Validation finale du cluster ==="
