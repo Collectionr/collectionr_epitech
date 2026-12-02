@@ -1,0 +1,85 @@
+# =============================================================================
+# Accès nominatifs de l'équipe : droits par groupe (RBAC)
+#
+# Chaque membre a son propre kubeconfig (certificat à son nom, signé par le cluster),
+# créé par devops/scripts/creer-acces-nominatif.sh. Le groupe inscrit dans son
+# certificat (champ O) détermine ses droits :
+#
+#   collectionr:devops -> droits complets sur le cluster (équipe Cloud / DevOps)
+#   collectionr:dev    -> lecture seule dans "development" : Pods, logs, tunnels
+#                         (port-forward)… mais PAS les Secrets (S06 §3.3)
+#
+# Appliquer : kubectl apply -f devops/k3s/rbac-equipe.yaml
+# =============================================================================
+
+# --- Groupe collectionr:devops : droits complets ------------------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: collectionr-devops-admin
+  labels:
+    app.kubernetes.io/name: rbac-equipe
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/managed-by: kubectl
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: collectionr:devops
+---
+# --- Groupe collectionr:dev : lecture seule, sans Secrets ---------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: collectionr-developer
+  namespace: development
+  labels:
+    app.kubernetes.io/name: rbac-equipe
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/managed-by: kubectl
+rules:
+  # Voir l'état de l'application (Secrets volontairement absents de la liste)
+  - apiGroups: [""]
+    resources: ["pods", "services", "endpoints", "configmaps", "events", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch"]
+  # Lire les logs (kubectl logs, Stern)
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # Ouvrir un tunnel (kubectl port-forward, dev.sh)
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: collectionr-developer
+  namespace: development
+  labels:
+    app.kubernetes.io/name: rbac-equipe
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/managed-by: kubectl
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: collectionr-developer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: collectionr:dev
