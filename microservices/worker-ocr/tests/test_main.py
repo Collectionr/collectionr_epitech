@@ -2,6 +2,7 @@ import json
 import logging
 import signal
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import FrameType
 
 import pytest
@@ -10,17 +11,17 @@ from redis import Redis
 from app import main as main_module
 from app.core.config import Settings, get_settings
 from app.jobs.consumer import JobConsumer
-from app.jobs.models import JobStatus
-from tests.conftest import REDIS_URL, ScriptedEngine, build_consumer
+from tests.conftest import JOBS_STREAM, REDIS_URL, build_worker
 
 SignalHandler = Callable[[int, FrameType | None], None]
 
 
 @pytest.fixture
-def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     monkeypatch.setenv("REDIS_URL", REDIS_URL)
+    monkeypatch.setenv("OCR_SHARED_DIR", str(tmp_path))
     monkeypatch.setenv("OCR_QUEUE_BLOCK_TIMEOUT", "7")
-    monkeypatch.setenv("OCR_JOB_MAX_ATTEMPTS", "4")
+    monkeypatch.setenv("OCR_CLAIM_MIN_IDLE", "120")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -56,7 +57,7 @@ def test_main_runs_the_consumer_then_closes_redis(
     [consumer] = consumers
     assert consumer._engine.name == "stub"
     assert consumer._block_timeout == 7
-    assert consumer._max_attempts == 4
+    assert consumer._claim_min_idle == 120
 
 
 def test_redis_is_closed_even_if_the_consumer_crashes(
@@ -81,12 +82,16 @@ def test_redis_is_closed_even_if_the_consumer_crashes(
 
 @pytest.fixture
 def startup_output(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> Iterator[pytest.CaptureFixture[str]]:
     """Real logging on a captured stdout, restored afterwards; settings not cached."""
     root = logging.getLogger()
     saved_handlers, saved_level = root.handlers[:], root.level
     monkeypatch.delenv("LOG_LEVEL", raising=False)
+    monkeypatch.setenv("REDIS_URL", REDIS_URL)
+    monkeypatch.setenv("OCR_SHARED_DIR", str(tmp_path))
     get_settings.cache_clear()
     yield capsys
     get_settings.cache_clear()
@@ -118,6 +123,21 @@ def test_an_invalid_configuration_stops_without_leaking_the_password(
     assert "s3cr3t" not in output.out + output.err
 
 
+def test_a_shared_directory_that_does_not_exist_stops_the_worker(
+    startup_output: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("OCR_SHARED_DIR", str(tmp_path / "not-mounted"))
+
+    assert main_module.main() == main_module.EXIT_INVALID_CONFIGURATION
+
+    output = startup_output.readouterr()
+    [entry] = [json.loads(line) for line in output.out.splitlines()]
+    assert entry["msg"] == "Invalid configuration"
+    assert entry["variables"] == ["OCR_SHARED_DIR"]
+
+
 def test_an_unparsable_redis_url_stops_without_leaking_the_password(
     startup_output: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -133,22 +153,20 @@ def test_an_unparsable_redis_url_stops_without_leaking_the_password(
 
 
 def test_shutdown_signals_stop_the_consumer(
-    monkeypatch: pytest.MonkeyPatch, redis_client: Redis
+    monkeypatch: pytest.MonkeyPatch, redis_client: Redis, tmp_path: Path
 ) -> None:
     handlers: dict[int, SignalHandler] = {}
     monkeypatch.setattr(signal, "signal", handlers.__setitem__)
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    store.set_status("card-1", JobStatus.PENDING)
-    redis_client.lpush(
-        "queue:ocr:pending", '{"job_id": "card-1", "image_path": "card-1.jpg"}'
-    )
+    worker = build_worker(redis_client, tmp_path)
+    job = worker.submit()
 
-    main_module.install_signal_handlers(consumer)
+    main_module.install_signal_handlers(worker.consumer)
     assert set(handlers) == {signal.SIGINT, signal.SIGTERM}
     handlers[signal.SIGTERM](signal.SIGTERM, None)
-    consumer.run()
+    worker.consumer.run()
 
     # Stop was requested before the loop started: the job is left for the next run.
-    assert engine.calls == []
-    assert queue.pending_count() == 1
+    assert worker.engine.calls == []
+    assert worker.published() == []
+    assert redis_client.xlen(JOBS_STREAM) == 1
+    assert worker.volume.has_image(job)
