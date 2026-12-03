@@ -95,7 +95,7 @@ verifier_contexte() {
   case "$contexte" in
     "") erreur "Aucun contexte kubectl actif. K3s est-il allumé ?" ;;
     k3d-*) erreur "Le cluster actif est '$contexte' (k3d), pas CollectionR.
-  Bascule : k3d cluster stop kube-test && sudo systemctl start k3s && kubectl config use-context default" ;;
+  Bascule : k3d cluster stop kube-test && sudo systemctl start k3s && kubectl config use-context collectionr" ;;
   esac
   info "Cluster actif : $contexte"
 }

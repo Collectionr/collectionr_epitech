@@ -28,7 +28,7 @@ API_HOST="api.collectionr.localhost"
 
 # Messages d'aide valables sur tous les OS de l'équipe
 HINT_START_K3S="Linux/WSL : sudo systemctl start k3s · macOS : ouvre Rancher Desktop ou OrbStack"
-HINT_CONTEXT="kubectl config use-context default (Linux/WSL) ou rancher-desktop / orbstack (macOS). Liste des clusters : kubectl config get-contexts"
+HINT_CONTEXT="kubectl config use-context collectionr (Linux/WSL) ou rancher-desktop / orbstack (macOS). Liste des clusters : kubectl config get-contexts"
 
 # Secrets obligatoires avant tout déploiement
 REQUIRED_SECRETS=(

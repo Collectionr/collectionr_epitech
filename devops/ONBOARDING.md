@@ -144,15 +144,20 @@ ruff check . && ruff format --check . && mypy && pytest --cov
 
 - **K3s déjà installé** : le script le réutilise, il ne le réinstalle pas.
 - **k3d allumé** : arrête-le **avant** le script (`k3d cluster stop --all`), sinon Traefik ne peut pas prendre les ports 80/443.
-- **Tes autres clusters disparaissent de `kubectl`** : le script sauvegarde ton `~/.kube/config` dans `~/.kube/config.backup.<date>`,
-  puis le **remplace** par celui de K3s. Tes clusters existent toujours, seul leur accès a été retiré du fichier.
-  Pour les récupérer **(Linux / Windows (WSL2))** :
+- **Tes autres clusters sont conservés** : le script sauvegarde ton `~/.kube/config` dans `~/.kube/config.backup.<date>`,
+  puis y **ajoute** le cluster K3s sous le nom **`collectionr`**, sans toucher aux autres (`k3d-…`, Docker Desktop…).
+  Il affiche ensuite la liste de tes contextes.
+  ✅ `collectionr` **et** tes autres contextes apparaissent ; `collectionr` est le contexte actif.
+- **Installé avant décembre 2026 ?** Ton contexte CollectionR s'appelle encore `default`. Renomme-le une fois : seul le nom
+  du raccourci change, ton cluster, tes Secrets et tes données restent tels quels.
   ```bash
-  k3d kubeconfig merge --all --kubeconfig-merge-default     # tes clusters k3d
-  kubectl config get-contexts
+  kubectl config rename-context default collectionr
   ```
-  ✅ `default` (CollectionR) **et** tes contextes `k3d-…` apparaissent. Pour un autre type de cluster, demande au DevOps (§9) :
-  on fusionne la sauvegarde avec ton fichier actuel.
+  ✅ `Context "default" renamed to "collectionr".` (Relancer le script d'installation fait la même chose.)
+  Si l'ancien script a aussi effacé tes contextes `k3d-…` **(Linux / Windows (WSL2))** :
+  ```bash
+  k3d kubeconfig merge --all --kubeconfig-merge-default
+  ```
 - **macOS** : Rancher Desktop ajoute son contexte `rancher-desktop` sans effacer les autres, rien à faire.
 
 ---
@@ -160,7 +165,7 @@ ruff check . && ruff format --check . && mypy && pytest --cov
 ## 3. Premier déploiement (une seule fois)
 
 ⚠️ Les commandes `kubectl` de cette section ne vérifient pas le cluster visé (contrairement à `deploy.sh`).
-Si tu as aussi k3d, vérifie d'abord : `kubectl config current-context` → Linux / Windows (WSL2) : `default` · macOS : `rancher-desktop`.
+Si tu as aussi k3d, vérifie d'abord : `kubectl config current-context` → Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
 
 ### 3.1 Créer les Secrets
 
@@ -260,7 +265,7 @@ Comptes de démo :
    ```bash
    kubectl config current-context
    ```
-   ✅ Linux / Windows (WSL2) : `default` · macOS : `rancher-desktop`.
+   ✅ Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
 4. Vérifie les Pods :
    ```bash
    kubectl get pods -A
@@ -295,8 +300,8 @@ Revenir sur le cluster CollectionR — **Linux / Windows (WSL2)** :
 ```bash
 k3d cluster stop <nom-du-cluster-k3d>
 sudo systemctl start k3s
-kubectl config use-context default
-kubectl config current-context    # doit afficher : default
+kubectl config use-context collectionr
+kubectl config current-context    # doit afficher : collectionr
 ```
 
 **macOS** : `k3d cluster stop <nom-du-cluster-k3d>`, ouvre Rancher Desktop, puis
@@ -505,7 +510,8 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `namespaces "development" not found` | Namespace pas encore créé | `kubectl apply -f devops/k3s/namespace.yaml` | §3.1 |
 | `deploy.sh` : « Secrets manquants » | Secrets pas créés sur ce poste | Commandes de la section « Secrets » du README | §3.1 |
 | `deploy.sh` refuse de tourner (contexte `k3d-*`) | Mauvais cluster visé | Arrête k3d, reviens sur K3s | §4 |
-| `no context exists with the name: "k3d-…"` | Le script d'installation a remplacé ton kubeconfig | `k3d kubeconfig merge --all --kubeconfig-merge-default` | §2 |
+| `no context exists with the name: "collectionr"` | Poste installé avant décembre 2026 : ton contexte s'appelle encore `default` | `kubectl config rename-context default collectionr` | §2 |
+| `no context exists with the name: "k3d-…"` | L'ancien script d'installation (avant décembre 2026) a remplacé ton kubeconfig | `k3d kubeconfig merge --all --kubeconfig-merge-default` | §2 |
 | `ErrImagePull` / `ImagePullBackOff` | Image absente du cluster | Tag `:dev` (pas `:latest`) + import | §3.2 |
 | `Successfully tagged` ou `naming to` à la fin du build | Deux versions de Docker, même résultat | Rien à faire, c'est OK | — |
 | `permission denied while trying to connect to the Docker daemon socket` | Ton utilisateur n'est pas dans le groupe `docker` | `sudo usermod -aG docker $USER`, puis rouvre le terminal | §1.2 |

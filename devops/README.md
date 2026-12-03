@@ -342,7 +342,7 @@ Processeur ARM (`uname -m` affiche `aarch64`) : remplace `amd64` par `arm64` dan
 ### Commandes types
 
 > ⚠️ **Stern occupe son terminal** jusqu'à `Ctrl+C` : tape tes autres commandes (`curl`, `kubectl`…) dans un **2e terminal**.
-> Vérifie d'abord le cluster : `kubectl config current-context` → Linux / Windows (WSL2) : `default` · macOS : `rancher-desktop`.
+> Vérifie d'abord le cluster : `kubectl config current-context` → Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
 
 | Je veux… | Commande |
 |---|---|
@@ -455,7 +455,7 @@ Joindre `lea.kubeconfig` au ticket (sans clé, donc sans secret). Le ticket rest
 ✅ `[OK] Accès installé : ~/.kube/collectionr/lea.kubeconfig`
 
 Teste-le avec `kubectl auth whoami` (voir ci-dessous), puis écris dans le ticket : « Badge installé, whoami OK ».
-Ton badge est rangé à part : `~/.kube/config` (tes contextes `default`, `k3d-…`) n'est **jamais** modifié.
+Ton badge est rangé à part : `~/.kube/config` (tes contextes `collectionr`, `k3d-…`) n'est **jamais** modifié.
 
 **5. DevOps : clôturer** le ticket une fois la confirmation reçue.
 Les tickets `[BADGE]` clôturés forment **le registre des accès donnés**.
