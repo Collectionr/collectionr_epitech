@@ -122,6 +122,9 @@ mkdir -p "$HOME/.kube"
 
 # Copie lisible du kubeconfig de K3s (le fichier d'origine appartient a root).
 # mktemp cree le fichier avec les droits 600 : il n'est lisible que par toi.
+# Si le script s'arrete en cours de route, les copies temporaires (qui contiennent des cles) sont effacees.
+K3S_KUBECONFIG="" EXISTING_KUBECONFIG="" MERGED_KUBECONFIG=""
+trap 'rm -f "$K3S_KUBECONFIG" "$EXISTING_KUBECONFIG" "$MERGED_KUBECONFIG"' EXIT
 K3S_KUBECONFIG="$(mktemp)"
 sudo cat /etc/rancher/k3s/k3s.yaml > "$K3S_KUBECONFIG"
 
@@ -152,7 +155,8 @@ if [ -f "$HOME/.kube/config" ]; then
 
     # Ancienne installation : un "default" qui pointe vers CE K3s est l'ancien nom de "collectionr", on le retire.
     # Un "default" qui pointe ailleurs est un autre cluster : on n'y touche pas.
-    OLD_SERVER="$(kubectl config view --kubeconfig "$EXISTING_KUBECONFIG" -o jsonpath='{.clusters[?(@.name=="default")].cluster.server}')"
+    # "|| true" : un fichier sans aucun cluster (ex. dernier cluster k3d supprime) fait echouer la recherche : pas d'ancien "default".
+    OLD_SERVER="$(kubectl config view --kubeconfig "$EXISTING_KUBECONFIG" -o jsonpath='{.clusters[?(@.name=="default")].cluster.server}' 2>/dev/null || true)"
     if [ "$OLD_SERVER" = "$K3S_SERVER" ]; then
         kubectl config delete-context default --kubeconfig "$EXISTING_KUBECONFIG" > /dev/null 2>&1 || true
         kubectl config delete-cluster default --kubeconfig "$EXISTING_KUBECONFIG" > /dev/null 2>&1 || true
@@ -162,8 +166,10 @@ if [ -f "$HOME/.kube/config" ]; then
 
     # Fusion : K3s est AJOUTE a tes contextes existants (k3d, Docker Desktop...), au lieu de les ecraser.
     # K3s est lu en premier : une ancienne entree "collectionr" est remplacee par celle-ci, a jour.
+    # "| cat >" et non "> " : un kubectl installe par Snap n'a pas le droit d'ecrire lui-meme dans un fichier
+    # de /tmp (erreur "bad file descriptor"). S'il echoue, pipefail arrete le script avant le mv.
     MERGED_KUBECONFIG="$(mktemp)"
-    KUBECONFIG="$K3S_KUBECONFIG:$EXISTING_KUBECONFIG" kubectl config view --flatten > "$MERGED_KUBECONFIG"
+    KUBECONFIG="$K3S_KUBECONFIG:$EXISTING_KUBECONFIG" kubectl config view --flatten | cat > "$MERGED_KUBECONFIG"
     mv "$MERGED_KUBECONFIG" "$HOME/.kube/config"
     rm -f "$K3S_KUBECONFIG" "$EXISTING_KUBECONFIG"
     echo "OK - contexte K3s ajoute a tes contextes existants."
