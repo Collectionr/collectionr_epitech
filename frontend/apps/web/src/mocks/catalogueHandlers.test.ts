@@ -33,7 +33,7 @@ async function namesFound(term: string): Promise<string[]> {
 }
 
 describe('handler simulé de la recherche dans le catalogue', () => {
-  it('trouve par le nom français, trié par nom anglais', async () => {
+  it('place le nom français égal au terme avant les noms qui commencent par lui', async () => {
     await expect(namesFound('dracaufeu')).resolves.toEqual([
       'Charizard',
       'Charizard ex',
@@ -41,11 +41,33 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     ]);
   });
 
+  it('place les noms qui commencent par le terme avant les cartes trouvées par leur set', async () => {
+    await expect(namesFound('mew')).resolves.toEqual([
+      'Mew ex',
+      'Mewtwo',
+      'Charizard ex',
+      'Pikachu',
+    ]);
+  });
+
+  it('place le numéro égal au terme en tête, avant les cartes trouvées par leur set', async () => {
+    await expect(namesFound('151')).resolves.toEqual(['Mew ex', 'Charizard ex', 'Pikachu']);
+  });
+
+  it.each([
+    ['06', 'sv03.5-006'],
+    ['004', 'base1-4'],
+  ])('tient %s pour le même numéro, avec ou sans zéros', async (term, tcgdexId) => {
+    const cards = await service.search(term);
+
+    expect(cards.map(({ set, card }) => `${set.tcgdexId}-${card.number}`)).toEqual([tcgdexId]);
+  });
+
   it('trouve par le nom anglais, sans tenir compte de la casse', async () => {
     await expect(namesFound('BLASTO')).resolves.toEqual(['Blastoise']);
   });
 
-  it('départage deux noms identiques par l’identifiant TCGdex', async () => {
+  it('départage deux noms de même pertinence par l’identifiant TCGdex', async () => {
     const cards = await service.search('pikachu');
 
     expect(cards.map(({ set, card }) => `${set.tcgdexId}-${card.number}`)).toEqual([

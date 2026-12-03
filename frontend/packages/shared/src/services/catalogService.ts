@@ -14,8 +14,9 @@ export const CATALOG_SEARCH_PATH: ApiPath = '/cards/search';
 export interface CatalogService {
   /**
    * Cherche des cartes par nom (français ou anglais), par nom ou code de leur set, ou par numéro
-   * imprimé, comme le back : sans tenir compte de la casse, mais des accents. Triées par nom
-   * anglais.
+   * imprimé, comme le back : sans tenir compte de la casse, mais des accents. Classées par
+   * pertinence (numéro égal, nom égal, nom qui commence par le terme, nom qui le contient, le
+   * reste), puis par nom anglais.
    * @param term - Texte saisi, de 2 à 100 caractères
    * @param options - `signal` annule la recherche devenue obsolète
    * @returns Au plus 20 cartes, avec leur set

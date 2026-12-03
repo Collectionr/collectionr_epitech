@@ -18,28 +18,80 @@ const MESSAGES = {
   limit: `The search limit must be a whole number between 1 and ${MAX_SEARCH_LIMIT}`,
 } as const;
 
-/** Identifiant TCGdex d'une carte (`swsh3-20`), second critère de tri du back. */
+/** Identifiant TCGdex d'une carte (`swsh3-20`), dernier critère de tri du back. */
 function tcgdexIdOf({ card, set }: MockCatalogueCard): string {
   return `${set.tcgdexId}-${card.number}`;
 }
 
+function lower(text: string): string {
+  return text.toLocaleLowerCase('fr-FR');
+}
+
+/** Numéros faits de 1 à 3 chiffres ASCII : pour le back, 6, 06 et 006 sont le même numéro. */
+const EQUIVALENT_NUMBER = /^[0-9]{1,3}$/;
+
+/** Écritures d'un numéro imprimé qui valent ce numéro (`equivalentNumbers` du back). */
+function equivalentNumbers(term: string): string[] {
+  if (!EQUIVALENT_NUMBER.test(term)) {
+    return [term];
+  }
+  const bare = String(Number(term));
+  return [bare, bare.padStart(2, '0'), bare.padStart(3, '0')];
+}
+
+/** Numéro imprimé égal au terme : à une écriture équivalente près, sinon sans tenir compte de la casse. */
+function numberEquals(number: string, term: string): boolean {
+  return EQUIVALENT_NUMBER.test(term)
+    ? equivalentNumbers(term).includes(number)
+    : lower(number) === lower(term);
+}
+
+/** Noms anglais et français de la carte, en minuscules. */
+function cardNames({ card }: MockCatalogueCard): string[] {
+  return [card.nameEn, card.nameFr].filter((name) => name !== null).map(lower);
+}
+
 /**
  * Terme général (`q`) comme le back : contenu dans le nom anglais ou français de la carte, son
- * numéro, son identifiant TCGdex, ou le nom, l'abréviation ou l'identifiant de son set.
+ * numéro (ou égal à une écriture équivalente), son identifiant TCGdex, ou le nom, l'abréviation ou
+ * l'identifiant de son set.
  */
 function matches(catalogueCard: MockCatalogueCard, term: string): boolean {
   const { card, set } = catalogueCard;
-  const lowerTerm = term.toLocaleLowerCase('fr-FR');
-  return [
-    card.nameEn,
-    card.nameFr,
-    card.number,
-    tcgdexIdOf(catalogueCard),
-    set.nameEn,
-    set.nameFr,
-    set.abbreviationOfficial,
-    set.tcgdexId,
-  ].some((field) => field !== null && field.toLocaleLowerCase('fr-FR').includes(lowerTerm));
+  const lowerTerm = lower(term);
+  return (
+    numberEquals(card.number, term) ||
+    [
+      card.nameEn,
+      card.nameFr,
+      card.number,
+      tcgdexIdOf(catalogueCard),
+      set.nameEn,
+      set.nameFr,
+      set.abbreviationOfficial,
+      set.tcgdexId,
+    ].some((field) => field !== null && lower(field).includes(lowerTerm))
+  );
+}
+
+/**
+ * Pertinence d'une carte pour le terme, de 1 (meilleure) à 5, comme `relevanceRank` du back :
+ * 1. numéro égal au terme, 2. nom égal au terme, 3. nom qui commence par le terme, 4. nom qui le
+ * contient, 5. le reste (set, identifiant TCGdex, numéro qui contient le terme).
+ */
+function relevanceOf(catalogueCard: MockCatalogueCard, term: string): number {
+  const lowerTerm = lower(term);
+  const names = cardNames(catalogueCard);
+  if (numberEquals(catalogueCard.card.number, term)) {
+    return 1;
+  }
+  if (names.some((name) => name === lowerTerm)) {
+    return 2;
+  }
+  if (names.some((name) => name.startsWith(lowerTerm))) {
+    return 3;
+  }
+  return names.some((name) => name.includes(lowerTerm)) ? 4 : 5;
 }
 
 /**
@@ -66,8 +118,9 @@ function toSearchResponse(catalogueCard: MockCatalogueCard) {
 
 /**
  * Handler simulé de la recherche dans le catalogue, au contrat de la PR #123 (COLLR-459, pas encore
- * fusionnée) : terme général `q` cherché sans tenir compte de la casse mais des accents, tri par nom
- * anglais puis identifiant TCGdex, carte à plat avec son set.
+ * fusionnée) : terme général `q` cherché sans tenir compte de la casse mais des accents, cartes
+ * classées par pertinence puis, à pertinence égale, par nom anglais et identifiant TCGdex (avant la
+ * limite, comme le back), carte à plat avec son set.
  * @param baseUrl - URL de base de l'API (`/api/v1`, ou URL absolue)
  */
 export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
@@ -93,13 +146,15 @@ export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
       }
 
       const found = MOCK_CATALOGUE.filter((catalogueCard) => matches(catalogueCard, term))
+        .map((catalogueCard) => ({ catalogueCard, relevance: relevanceOf(catalogueCard, term) }))
         .sort(
           (first, second) =>
-            first.card.nameEn.localeCompare(second.card.nameEn, 'en') ||
-            tcgdexIdOf(first).localeCompare(tcgdexIdOf(second), 'en'),
+            first.relevance - second.relevance ||
+            first.catalogueCard.card.nameEn.localeCompare(second.catalogueCard.card.nameEn, 'en') ||
+            tcgdexIdOf(first.catalogueCard).localeCompare(tcgdexIdOf(second.catalogueCard), 'en'),
         )
         .slice(0, limit)
-        .map(toSearchResponse);
+        .map(({ catalogueCard }) => toSearchResponse(catalogueCard));
       return HttpResponse.json(found);
     }),
   ];
