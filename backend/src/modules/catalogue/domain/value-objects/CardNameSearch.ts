@@ -7,7 +7,8 @@ export const MAX_SEARCH_LIMIT = 50;
 
 // Control, format (zero-width, bidi overrides) and line/paragraph separators: nobody types them
 // in a card name, and they make two searches look the same while matching different rows.
-const FORBIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// Shared by every catalogue search term (CardNameSearch, CardCatalogueSearch).
+export const FORBIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 export interface CardNameSearchProps {
   readonly term: string;

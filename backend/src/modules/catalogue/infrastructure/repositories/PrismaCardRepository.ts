@@ -5,18 +5,15 @@ import { isUuid } from '../../../../shared/infrastructure/IsUuid';
 import type { ICardRepository } from '../../application/ports/ICardRepository';
 import { Card } from '../../domain/entities/Card';
 import type { CardNameSearch } from '../../domain/value-objects/CardNameSearch';
+import type { CardCatalogueSearch } from '../../domain/value-objects/CardCatalogueSearch';
+import type { CardSearchResult } from '../../domain/entities/CardSearchResult';
 import { CARD_INCLUDE, toCard } from './CardMapper';
-
-// In a LIKE pattern, backslash is the escape character and % and _ are wildcards.
-const LIKE_SPECIAL_CHARACTERS = /[\\%_]/g;
-
-/**
- * Prisma passes the term of a contains filter to ILIKE as it is: left alone, a search for %% or __
- * would match every card. The term is searched as plain text.
- */
-function escapeLikeTerm(term: string): string {
-  return term.replace(LIKE_SPECIAL_CHARACTERS, '\\$&');
-}
+import {
+  buildCardSearchQuery,
+  escapeLikeTerm,
+  toCardSearchResult,
+  type CardSearchRow,
+} from './CardSearchSql';
 
 @Injectable()
 export class PrismaCardRepository implements ICardRepository {
@@ -65,5 +62,11 @@ export class PrismaCardRepository implements ICardRepository {
     });
 
     return records.map(toCard);
+  }
+
+  async search(search: CardCatalogueSearch): Promise<readonly CardSearchResult[]> {
+    // Prisma cannot ORDER BY a relevance CASE: the ranking has to be in SQL to come before LIMIT.
+    const rows = await this.prismaClient.$queryRaw<CardSearchRow[]>(buildCardSearchQuery(search));
+    return rows.map(toCardSearchResult);
   }
 }
