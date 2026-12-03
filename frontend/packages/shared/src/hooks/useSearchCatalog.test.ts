@@ -41,7 +41,7 @@ function renderSearch(harness: ReturnType<typeof createCatalogHarness>, text: st
 }
 
 describe('useSearchCatalog', () => {
-  it('ne cherche rien sous 2 caractères', async () => {
+  it('ne cherche rien pour une seule lettre', async () => {
     const harness = createCatalogHarness(async () => [DRACAUFEU]);
     const { result } = renderSearch(harness, 'd');
 
@@ -49,6 +49,15 @@ describe('useSearchCatalog', () => {
 
     expect(harness.client.request).not.toHaveBeenCalled();
     expect(result.current).toMatchObject({ canSearch: false, isSearching: false, results: [] });
+  });
+
+  it('cherche dès un seul chiffre, sans les espaces autour', async () => {
+    const harness = createCatalogHarness(async () => [DRACAUFEU]);
+    const { result } = renderSearch(harness, ' 4 ');
+
+    await waitFor(() => expect(result.current.results).toEqual([DRACAUFEU]));
+    expect(result.current.canSearch).toBe(true);
+    expect(harness.searchedTerms()).toEqual(['4']);
   });
 
   it('attend 200 ms après la dernière frappe et ne cherche que le dernier terme', async () => {
@@ -123,7 +132,7 @@ describe('useSearchCatalog', () => {
     expect(harness.searchedTerms()).toEqual(['pika', 'drac']);
   });
 
-  it('ne montre plus de résultats quand le texte redescend sous 2 caractères', async () => {
+  it('ne montre plus de résultats quand le texte redescend à une seule lettre', async () => {
     const harness = createCatalogHarness(async () => [PIKACHU]);
     const { result, rerender } = renderSearch(harness, 'pika');
     await waitFor(() => expect(result.current.results).toEqual([PIKACHU]));

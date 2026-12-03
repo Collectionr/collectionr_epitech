@@ -4,12 +4,13 @@ import { CATALOG_SEARCH } from '../constants/catalog';
 import { QUERY_KEYS } from '../constants/queryKeys';
 import { DEFAULT_STALE_TIME_MS } from '../services/queryClient';
 import type { CatalogCard } from '../types';
+import { isSearchableTerm } from '../utils/catalogSearch';
 import { useCatalogService } from './catalogServiceContext';
 import { useDebouncedValue } from './useDebouncedValue';
 
 /** État de l'autocomplétion du catalogue. */
 export interface CatalogSearchState {
-  /** Le texte saisi est assez long pour lancer une recherche (2 à 100 caractères) */
+  /** Le texte saisi permet de lancer une recherche (2 à 100 caractères, ou un seul chiffre) */
   canSearch: boolean;
   /**
    * Cartes trouvées pour `searchedTerm`. Pendant une nouvelle recherche, les précédentes restent
@@ -32,23 +33,19 @@ interface CatalogSearchResult {
   cards: CatalogCard[];
 }
 
-function isSearchable(term: string): boolean {
-  return term.length >= CATALOG_SEARCH.minLength && term.length <= CATALOG_SEARCH.maxLength;
-}
-
 /**
  * Autocomplétion du catalogue : la recherche part 200 ms après la dernière frappe, à partir de
- * 2 caractères (espaces de début et de fin ignorés). Une recherche devenue obsolète est annulée
- * (son signal interrompt la requête) ; une recherche déjà faite est servie par le cache pendant
- * 5 min, sans nouvel appel.
+ * 2 caractères ou d'un seul chiffre (espaces de début et de fin ignorés). Une recherche devenue
+ * obsolète est annulée (son signal interrompt la requête) ; une recherche déjà faite est servie par
+ * le cache pendant 5 min, sans nouvel appel.
  * @param text - Texte saisi dans le champ de recherche
  */
 export function useSearchCatalog(text: string): CatalogSearchState {
   const catalogService = useCatalogService();
   const term = text.trim();
   const debouncedTerm = useDebouncedValue(term, CATALOG_SEARCH.debounceMs);
-  const canSearch = isSearchable(term);
-  const searchEnabled = canSearch && isSearchable(debouncedTerm);
+  const canSearch = isSearchableTerm(term);
+  const searchEnabled = canSearch && isSearchableTerm(debouncedTerm);
 
   const query = useQuery({
     queryKey: QUERY_KEYS.catalog(debouncedTerm),

@@ -3,7 +3,7 @@
  * du back (`CardNameSearch.ts` du module catalogue) ; temporisation : réglage de l'autocomplétion.
  */
 export const CATALOG_SEARCH = {
-  /** Caractères avant de lancer une recherche */
+  /** Caractères avant de lancer une recherche (un seul suffit s'il s'agit d'un chiffre) */
   minLength: 2,
   /** Caractères au plus : au-delà, le back refuse la recherche */
   maxLength: 100,

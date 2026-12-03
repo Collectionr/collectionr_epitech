@@ -3,6 +3,7 @@ import type { HttpHandler } from 'msw';
 
 import { CATALOG_SEARCH } from '@shared/constants';
 import { CATALOG_SEARCH_PATH } from '@shared/services';
+import { isSearchableTerm } from '@shared/utils';
 
 import { apiError } from './apiErrors';
 import { MOCK_CATALOGUE } from './data/catalogue';
@@ -135,7 +136,7 @@ export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
       if (term === '') {
         return apiError(request, 400, MESSAGES.missing);
       }
-      if (term.length < CATALOG_SEARCH.minLength || term.length > CATALOG_SEARCH.maxLength) {
+      if (!isSearchableTerm(term)) {
         return apiError(request, 400, MESSAGES.length);
       }
       if (FORBIDDEN_CHARACTERS.test(term)) {

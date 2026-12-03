@@ -17,7 +17,7 @@ export interface CatalogService {
    * imprimé, comme le back : sans tenir compte de la casse, mais des accents. Classées par
    * pertinence (numéro égal, nom égal, nom qui commence par le terme, nom qui le contient, le
    * reste), puis par nom anglais.
-   * @param term - Texte saisi, de 2 à 100 caractères
+   * @param term - Texte saisi, de 2 à 100 caractères ou un seul chiffre
    * @param options - `signal` annule la recherche devenue obsolète
    * @returns Au plus 20 cartes, avec leur set
    * @throws {ApiError} 400 si le terme est refusé

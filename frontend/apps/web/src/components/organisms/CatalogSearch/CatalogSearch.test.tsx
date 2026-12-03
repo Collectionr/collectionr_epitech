@@ -49,12 +49,12 @@ function openSuggestions(input: HTMLElement) {
 }
 
 describe('CatalogSearch', () => {
-  it('guide la saisie sous 2 caractères, aide reliée au champ', () => {
+  it('guide la saisie tant que la recherche ne peut pas partir, aide reliée au champ', () => {
     const { input } = renderSearch(searchState({ canSearch: false }), 'd');
 
     fireEvent.focus(input);
 
-    const help = screen.getByText('Nom, extension ou numéro (2 caractères minimum)');
+    const help = screen.getByText('Nom, extension ou numéro');
     expect(input.getAttribute('aria-describedby')).toBe(help.parentElement?.id);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(input.getAttribute('aria-expanded')).toBe('false');
@@ -266,7 +266,7 @@ describe('CatalogSearch', () => {
   it('garde la place de l’aide une fois la recherche lancée, sans la faire lire', () => {
     const { input } = renderSearch(FOUND);
 
-    expect(screen.queryByText('Nom, extension ou numéro (2 caractères minimum)')).toBeNull();
+    expect(screen.queryByText('Nom, extension ou numéro')).toBeNull();
     expect(input.hasAttribute('aria-describedby')).toBe(false);
     const reserved = document.querySelector('[id$="-aide"]');
     expect(reserved?.getAttribute('aria-hidden')).toBe('true');

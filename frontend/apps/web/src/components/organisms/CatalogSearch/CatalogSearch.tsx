@@ -33,7 +33,7 @@ const VISIBLE_SUGGESTIONS = 8;
 /** Hauteur d'une suggestion (`h-space-48`) : vignette et deux lignes de texte. */
 const SUGGESTION_HEIGHT = spacing['space-48'];
 
-const HELP_TEXT = `Nom, extension ou numéro (${CATALOG_SEARCH.minLength} caractères minimum)`;
+const HELP_TEXT = 'Nom, extension ou numéro';
 /** Une ligne caption insécable : la place de l'aide reste réservée une fois la recherche lancée. */
 const EMPTY_HELP = '\u00A0';
 

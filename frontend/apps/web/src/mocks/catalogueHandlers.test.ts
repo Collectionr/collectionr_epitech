@@ -63,6 +63,12 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     expect(cards.map(({ set, card }) => `${set.tcgdexId}-${card.number}`)).toEqual([tcgdexId]);
   });
 
+  it('trouve une carte par un seul chiffre, son numéro en tête', async () => {
+    const cards = await service.search('4');
+
+    expect(cards.map(({ set, card }) => `${set.tcgdexId}-${card.number}`)[0]).toBe('base1-4');
+  });
+
   it('trouve par le nom anglais, sans tenir compte de la casse', async () => {
     await expect(namesFound('BLASTO')).resolves.toEqual(['Blastoise']);
   });
@@ -123,8 +129,8 @@ describe('handler simulé de la recherche dans le catalogue', () => {
       'At least one search parameter (query, name, set or number) is required',
     ],
     [
-      'un terme trop court',
-      'q=d&limit=20',
+      'une seule lettre',
+      'q=a&limit=20',
       'The search term must be between 2 and 100 characters long',
     ],
     [
