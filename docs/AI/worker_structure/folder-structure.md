@@ -1,236 +1,161 @@
 # Organisation des dossiers — Workflow IA (Worker OCR + Redis + Shared Volume)
 
-> **Statut : Première vision — à valider par des tests**
+> **Statut : mis à jour le 3 décembre 2026 (COLLR-765), après le contrat Backend ↔ Worker OCR.**
 >
-> Ce document représente une **proposition initiale** d'organisation. L'architecture décrite ici n'a pas encore été testée en conditions réelles. Elle doit être considérée comme un point de départ à affiner une fois les premiers tests d'intégration effectués entre le Backend, Redis et le Worker OCR.
+> Ce que s'échangent le Backend et le Worker OCR (messages Redis, fichiers du Shared Volume, statuts, erreurs, nettoyage) est décrit à **un seul endroit** : le [contrat Backend ↔ Worker OCR](../workflow/contrat-backend-worker-ocr.md). En cas de différence avec ce document, **le contrat fait foi**.
 >
-> Toute modification issue des tests doit être répercutée dans ce document.
+> Ce document ne décrit plus que **l'emplacement** du code, de la configuration et des fichiers du pipeline OCR. Les sections 2, 4 et 6 de la « première vision » sont remplacées par un renvoi vers le contrat ; leur numéro est conservé parce que le contrat les cite.
 
 ---
 
 ## But du document
 
-Ce document propose une organisation concrète des dossiers pour faire fonctionner ensemble le **Backend**, le **Worker OCR** et **Redis**, en s'appuyant sur un volume partagé pour les fichiers d'images et de résultats.
+Ce document indique où se trouve chaque élément qui fait fonctionner ensemble le **Backend**, le **Worker OCR** et **Redis** autour du volume partagé : dossiers de code, manifests de déploiement, documentation de référence.
+
+Il ne décrit ni le format des messages, ni celui de `result.json`, ni les statuts : pour cela, lire le contrat.
 
 ---
 
 ## 1. Vue d'ensemble du workflow
 
-```
-Backend
-  │
-  ├──── 1. Dépose l'image dans le Shared Volume   ──▶  shared_volume/jobs/{job_id}/input.jpg
-  │
-  └──── 2. Envoie le job_id dans Redis            ──▶  queue: ocr  { job_id, image_path }
-                                                              │
-                                                             ▼
-                                                       Worker OCR (GPU)
-                                                              │
-                                              3. Lit l'image via le job_id
-                                                              │
-                                              4. Fait tourner le modèle OCR
-                                                              │
-                                              5. Écrit le résultat JSON
-                                                 ──▶  shared_volume/jobs/{job_id}/result.json
-                                                              │
-                                              6. Met à jour le statut dans Redis
-                                                 ──▶  queue: ocr  { job_id, status: "done" }
-                                                              │
-                                                             ▼
-Backend
-  │
-  └──── 7. Reçoit le statut "done" depuis Redis
-  └──── 8. Lit le résultat depuis le Shared Volume ──▶  shared_volume/jobs/{job_id}/result.json
-```
+| Élément | Emplacement dans le dépôt | Rôle dans un scan |
+|---|---|---|
+| Backend (NestJS) | [`backend/src/modules/scan/`](../../../backend/src/modules/scan) | Génère le `job_id`, dépose l'image dans le Shared Volume, crée le job dans Redis OCR, lit le statut puis le résultat |
+| Worker OCR (Python) | [`microservices/worker-ocr/`](../../../microservices/worker-ocr) | Lit le job et l'image, fait tourner le modèle, écrit le résultat dans le Shared Volume, publie le statut, supprime l'image |
+| Redis OCR | [`devops/k3s/redis-ocr.yaml`](../../../devops/k3s/redis-ocr.yaml) | Transporte les jobs et les statuts, jamais le résultat |
+| Shared Volume | [`devops/k3s/shared-volume-ocr.yaml`](../../../devops/k3s/shared-volume-ocr.yaml) | Contient les fichiers temporaires d'un job : l'image et le résultat |
+| Contrat | [`docs/AI/workflow/contrat-backend-worker-ocr.md`](../workflow/contrat-backend-worker-ocr.md) | Référence unique des échanges entre le Backend et le Worker OCR |
+| Exemples JSON | [`docs/AI/workflow/exemples-contrat-ocr/`](../workflow/exemples-contrat-ocr) | Exemples des trois documents du contrat, utilisés comme fixtures par les tests du Backend et du Worker OCR |
+
+Le déroulé d'un scan, étape par étape, est dans le [contrat §2](../workflow/contrat-backend-worker-ocr.md#2-vue-densemble).
 
 ---
 
 ## 2. Structure du Shared Volume
 
-Le Shared Volume est le **seul endroit où les fichiers transitent** entre le Backend et le Worker. Personne ne s'envoie de fichiers directement — tout passe par ce dossier commun.
+L'arborescence d'un job (`jobs/{job_id}/`), le nom des fichiers, qui les écrit et qui les supprime : [contrat §4](../workflow/contrat-backend-worker-ocr.md#4-shared-volume).
 
-```
-shared_volume/
-└── jobs/
-    └── {job_id}/               ← un dossier par job (nommé avec le job_id Redis)
-        ├── input.jpg            ← image déposée par le Backend
-        ├── result.json          ← résultat OCR écrit par le Worker
-        └── meta.json            ← métadonnées (user_id, timestamp, statut)
-```
+Ce qui relève de l'emplacement :
 
-**Exemple concret** :
-
-```
-shared_volume/
-└── jobs/
-    └── a3f8c1d2-4e56-7890-abcd-ef1234567890/
-        ├── input.jpg
-        ├── result.json
-        └── meta.json
-```
-
-**Contenu de `meta.json`** :
-
-```json
-{
-  "job_id": "a3f8c1d2-4e56-7890-abcd-ef1234567890",
-  "user_id": "user-123",
-  "status": "pending",
-  "submitted_at": "2026-06-26T10:00:00Z"
-}
-```
-
-**Contenu de `result.json`** (écrit par le Worker après inférence) :
-
-```json
-{
-  "job_id": "a3f8c1d2-4e56-7890-abcd-ef1234567890",
-  "status": "done",
-  "extracted_at": "2026-06-26T10:00:04Z",
-  "data": {
-    "name": "Pikachu",
-    "hp": 60,
-    "types": ["Lightning"],
-    "attacks": [
-      { "name": "Thunder Shock", "cost": ["Lightning"], "damage": 10 }
-    ],
-    "card_number": "58/102",
-    "set": "Base Set",
-    "rarity": "Common",
-    "confidence": 0.94
-  }
-}
-```
-
-> **Règle importante** : chaque dossier `{job_id}/` est supprimé après que le Backend a récupéré le résultat. Le volume ne sert pas de stockage permanent.
+- Le volume est le PersistentVolumeClaim `shared-volume-ocr` ([`devops/k3s/shared-volume-ocr.yaml`](../../../devops/k3s/shared-volume-ocr.yaml)).
+- Côté Backend, il est monté sur `/data/ocr` ([`devops/k3s/backend.yaml`](../../../devops/k3s/backend.yaml)) et ce chemin est transmis à l'application par la variable `OCR_SHARED_DIR` ([`devops/k3s/backend-config.yaml`](../../../devops/k3s/backend-config.yaml)).
+- Côté Worker OCR, aucun manifest n'existe encore : le worker n'est pas déployé. Il montera le même volume, à l'endroit de son choix, puisque les chemins du contrat sont relatifs à la racine du volume. Il reçoit cet endroit par sa propre variable `OCR_SHARED_DIR`.
+- Fonctionnement et procédure de test du volume : section « Volume partagé OCR » de [`devops/README.md`](../../../devops/README.md).
 
 ---
 
 ## 3. Structure du Worker OCR
 
+Le Worker OCR vit dans le dépôt principal, sous [`microservices/worker-ocr/`](../../../microservices/worker-ocr), à côté du microservice TCG. Il n'y a ni dépôt `collectionr-workers` séparé, ni dossier `workers/ocr/`.
+
+Le socle du worker (COLLR-729) a la structure suivante :
+
 ```
-workers/
-└── ocr/
-    ├── consumer.py          ← écoute Redis, reçoit les job_id
-    ├── inference.py         ← charge le modèle et analyse l'image
-    ├── postprocessing.py    ← structure le résultat brut en JSON métier
-    └── volume.py            ← lit / écrit dans le Shared Volume
+microservices/worker-ocr/
+├── app/
+│   ├── main.py          ← point d'entrée : configuration, câblage, arrêt propre
+│   ├── core/            ← configuration validée, logs JSON, client Redis
+│   ├── jobs/            ← documents du contrat, file des jobs, statuts, fichiers du volume, cycle de vie d'un job
+│   └── inference/       ← interface du moteur d'inférence (moteur factice pour l'instant)
+├── scripts/             ← test manuel du worker, sans Backend
+├── tests/               ← miroir de app/ et de scripts/
+└── Models/              ← notebooks d'évaluation des modèles OCR (PaddleOCR, Qwen2.5-VL)
 ```
 
-**Responsabilité de chaque fichier** :
+Le détail du code (fichiers, variables d'environnement, commandes) est dans le [README du worker](../../../microservices/worker-ocr/README.md) ; ce document ne le recopie pas.
 
-| Fichier | Ce qu'il fait |
-|---|---|
-| `consumer.py` | Se connecte à Redis, écoute la queue `ocr`, reçoit les messages `{ job_id }` |
-| `volume.py` | Lit `input.jpg` depuis `shared_volume/jobs/{job_id}/`, écrit `result.json` |
-| `inference.py` | Passe l'image au modèle OCR, retourne le texte brut extrait |
-| `postprocessing.py` | Transforme le texte brut en JSON structuré (nom, HP, attaques…) |
+Ce socle applique le contrat : il prend les jobs dans Redis OCR, écrit `result.json` dans le Shared Volume, publie les statuts dans Redis et supprime l'image. L'inférence reste simulée par un moteur factice en attendant le modèle (COLLR-736).
+
+**Correspondance avec la première vision** :
+
+| Rôle | Première vision | Emplacement retenu |
+|---|---|---|
+| Écouter Redis et prendre les jobs | `workers/ocr/consumer.py` | `app/jobs/` |
+| Charger le modèle et analyser l'image | `workers/ocr/inference.py` | `app/inference/` (modèle réel : COLLR-736) |
+| Structurer le résultat brut | `workers/ocr/postprocessing.py` | Pas encore écrit, arrive avec le modèle (COLLR-736) |
+| Lire et écrire dans le Shared Volume | `workers/ocr/volume.py` | `app/jobs/volume.py` |
+| Connexion Redis, configuration | `shared/redis_client.py`, `shared/config.py` | `app/core/` |
+| Connexion PostgreSQL | `shared/db.py` | Retirée : le worker n'écrit pas en base pour le scan unitaire ([contrat §1](../workflow/contrat-backend-worker-ocr.md#1-principes)) |
+| Image Docker du worker | `docker/Dockerfile.ocr` | Pas encore écrite (COLLR-749) |
+| Worker de grading | `workers/grading/` | Absent du dépôt : le grading est prévu en V2, dans un pipeline séparé (A03 §4.2) |
 
 ---
 
 ## 4. Structure des messages Redis
 
-Deux types de messages circulent dans la queue `ocr`.
+Les files, le format du job et de l'événement de statut, les statuts et les codes d'erreur sont dans le contrat :
 
-### Message entrant (Backend → Redis → Worker)
+- files Redis : [§3](../workflow/contrat-backend-worker-ocr.md#3-redis-ocr) ;
+- message de job : [§5.1](../workflow/contrat-backend-worker-ocr.md#51-job-backend--worker--ocrjobs) ;
+- événement de statut : [§5.2](../workflow/contrat-backend-worker-ocr.md#52-événement-de-statut-worker--backend--ocrevents) ;
+- fichier résultat : [§5.3](../workflow/contrat-backend-worker-ocr.md#53-fichier-résultat-worker--backend--jobsjob_idresultjson) ;
+- statuts, codes d'erreur et délais : [§6](../workflow/contrat-backend-worker-ocr.md#6-statuts-erreurs-et-décisions-du-backend).
 
-```json
-{
-  "job_id": "a3f8c1d2-4e56-7890-abcd-ef1234567890",
-  "image_path": "jobs/a3f8c1d2-4e56-7890-abcd-ef1234567890/input.jpg"
-}
-```
-
-### Message sortant (Worker → Redis → Backend)
-
-```json
-{
-  "job_id": "a3f8c1d2-4e56-7890-abcd-ef1234567890",
-  "status": "done"
-}
-```
-
-Les statuts possibles :
-
-| Statut | Signification |
-|---|---|
-| `pending` | Le job est dans la queue, pas encore traité |
-| `processing` | Le Worker a commencé l'inférence |
-| `done` | Le résultat est écrit dans le Volume |
-| `error` | Le Worker a rencontré une erreur |
+Ce qui relève de l'emplacement : Redis OCR est une instance dédiée au pipeline OCR, distincte de Redis TCG ([`devops/k3s/redis-ocr.yaml`](../../../devops/k3s/redis-ocr.yaml)).
 
 ---
 
 ## 5. Organisation globale des dossiers du projet
 
-En combinant le dépôt workers, le volume partagé et Redis :
+Tout est dans le même dépôt :
 
 ```
-collectionr-workers/              ← code Python des workers
+(racine du dépôt)
 │
-├── workers/
-│   ├── ocr/
-│   │   ├── consumer.py
-│   │   ├── inference.py
-│   │   ├── postprocessing.py
-│   │   └── volume.py
-│   └── grading/
-│       ├── consumer.py
-│       └── grader.py
+├── backend/
+│   └── src/modules/scan/                     ← côté Backend du contrat (types, validation, règles)
 │
-├── shared/
-│   ├── redis_client.py           ← connexion Redis partagée
-│   ├── db.py                     ← connexion PostgreSQL partagée
-│   └── config.py                 ← variables d'environnement
+├── microservices/
+│   └── worker-ocr/                           ← Worker OCR (§3)
 │
-└── docker/
-    └── Dockerfile.ocr            ← image GPU du worker
-
-shared_volume/                    ← volume monté sur le Backend ET le Worker OCR
-└── jobs/
-    └── {job_id}/
-        ├── input.jpg
-        ├── result.json
-        └── meta.json
+├── devops/
+│   └── k3s/
+│       ├── redis-ocr.yaml                    ← Redis OCR
+│       ├── shared-volume-ocr.yaml            ← Shared Volume (PersistentVolumeClaim)
+│       ├── backend.yaml                      ← montage du volume côté Backend
+│       ├── backend-config.yaml               ← variable OCR_SHARED_DIR
+│       └── tests/
+│           └── test-shared-volume-ocr.yaml   ← test du montage avec deux pods
+│
+├── .github/
+│   └── workflows/
+│       └── worker-ocr-ci.yaml                ← CI du Worker OCR
+│
+└── docs/
+    └── AI/
+        ├── workflow/
+        │   ├── contrat-backend-worker-ocr.md ← référence des échanges
+        │   └── exemples-contrat-ocr/         ← exemples JSON du contrat
+        └── worker_structure/
+            └── folder-structure.md           ← ce document
 ```
+
+Le contenu du Shared Volume à l'exécution est décrit dans le [contrat §4](../workflow/contrat-backend-worker-ocr.md#4-shared-volume).
 
 ---
 
 ## 6. Cycle de vie complet d'un job OCR
 
-```
- Étape  │ Acteur          │ Action
-────────┼─────────────────┼──────────────────────────────────────────────────
-  1     │ Backend         │ Reçoit POST /scan avec l'image
-  2     │ Backend         │ Génère un job_id unique (UUID)
-  3     │ Backend         │ Écrit l'image dans shared_volume/jobs/{job_id}/input.jpg
-  4     │ Backend         │ Publie { job_id } dans la queue Redis "ocr"
-  5     │ Redis           │ Garde le job en attente
-  6     │ Worker OCR      │ Consomme le job depuis Redis
-  7     │ Worker OCR      │ Lit input.jpg depuis shared_volume/jobs/{job_id}/
-  8     │ Worker OCR      │ Fait tourner le modèle d'inférence
-  9     │ Worker OCR      │ Écrit result.json dans shared_volume/jobs/{job_id}/
- 10     │ Worker OCR      │ Publie { job_id, status: "done" } dans Redis
- 11     │ Backend         │ Reçoit le statut "done" depuis Redis
- 12     │ Backend         │ Lit result.json depuis shared_volume/jobs/{job_id}/
- 13     │ Backend         │ Renvoie les données au client
- 14     │ Backend         │ Supprime shared_volume/jobs/{job_id}/ (nettoyage)
-```
+Voir le contrat :
+
+- déroulé nominal, de la réception de l'image au nettoyage : [§2](../workflow/contrat-backend-worker-ocr.md#2-vue-densemble) ;
+- statuts et transitions : [§6.1](../workflow/contrat-backend-worker-ocr.md#61-statuts-côté-backend) ;
+- pannes, messages livrés deux fois et nettoyage de secours : [§7](../workflow/contrat-backend-worker-ocr.md#7-pannes-redelivery-et-nettoyage).
 
 ---
 
 ## 7. Points à valider par les tests
 
-Cette organisation est une **première vision**. Plusieurs hypothèses doivent être confirmées avant de la considérer comme définitive.
+Le contrat répond à plusieurs questions de la première vision : le format de `result.json` (§5.3), les statuts (§6.1), le nommage des dossiers par `job_id` (§4) et le comportement quand le worker plante en cours de traitement (§7).
 
-| Point à tester | Question ouverte |
+Ce qui reste à confirmer par un test réel :
+
+| Point à tester | Où on en est |
 |---|---|
-| Montage du Shared Volume | Le volume est-il bien accessible en lecture/écriture depuis le Backend ET le container GPU Worker en même temps ? |
-| Latence du Volume | Le délai entre l'écriture de `result.json` par le Worker et la lecture par le Backend est-il acceptable ? |
-| Nommage par `job_id` | Les collisions entre jobs concurrents sont-elles évitées en conditions de charge réelle ? |
-| Nettoyage des fichiers | La suppression du dossier `{job_id}/` après lecture est-elle bien déclenchée même en cas d'erreur ou de timeout ? |
-| Format de `result.json` | Le format proposé couvre-t-il tous les champs nécessaires au Backend ? À ajuster selon les retours du benchmark OCR. |
-| Statuts Redis | Les transitions de statut (`pending → processing → done / error`) sont-elles suffisantes ou faut-il des statuts intermédiaires ? |
-| Gestion des erreurs | Si le Worker crash en cours d'inférence, le job reste-t-il bloqué en statut `processing` dans Redis indéfiniment ? |
+| Montage du Shared Volume depuis deux pods | Vérifié au niveau de l'infrastructure avec deux pods de test ([`test-shared-volume-ocr.yaml`](../../../devops/k3s/tests/test-shared-volume-ocr.yaml), rejoué par la CI `infra-ci.yaml`). À refaire avec le vrai Backend et le vrai worker, qui doit pouvoir écrire dans le volume (contrat §4). |
+| Latence du volume | Le délai entre l'écriture du résultat par le worker et sa lecture par le Backend n'a pas été mesuré. |
+| Files Redis | Les noms des files et le choix de Redis Streams sont une proposition du contrat (§3). Le worker les applique et a été essayé sur un Redis réel avec un producteur de test ; il reste à l'essayer avec le vrai Backend. |
+| Délais, reprises, seuils de confiance | Valeurs de réglage, à fixer après des mesures avec le modèle retenu (contrat §6.3 et §6.4). |
+| Nettoyage en cas d'erreur ou de timeout | Les règles sont posées (contrat §7). Côté worker, ses tests les couvrent ; aucun test de bout en bout avec le Backend ne les a encore vérifiées. |
 
-> Ces questions seront tranchées lors des tests d'intégration. Ce document sera mis à jour en conséquence.
+> Toute modification issue de ces tests se répercute d'abord dans le contrat. Ce document n'est à mettre à jour que si un emplacement change.
