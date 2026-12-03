@@ -172,7 +172,8 @@ def extract_job_id(message: str) -> str | None:
     """
     try:
         payload = json.loads(message)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: a message nested thousands of levels deep ("[[[[...").
         return None
     if not isinstance(payload, dict):
         return None
@@ -215,7 +216,8 @@ class Event(BaseModel):
 
     model_config = _CONTRACT_CONFIG
 
-    schema_version: SchemaVersion = SCHEMA_VERSION
+    # No default: a document without its version is off contract, like for the backend.
+    schema_version: SchemaVersion
     job_id: JobId
     status: EventStatus
     emitted_at: Timestamp
@@ -256,7 +258,8 @@ class ResultFile(BaseModel):
 
     model_config = _CONTRACT_CONFIG
 
-    schema_version: SchemaVersion = SCHEMA_VERSION
+    # No default: a file without its version is not a result (see read_result).
+    schema_version: SchemaVersion
     job_id: JobId
     produced_at: Timestamp
     result: CardResult

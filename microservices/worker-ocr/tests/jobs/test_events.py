@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 from redis import Redis
 
-from app.jobs.contract import PAYLOAD_FIELD
+from app.jobs.contract import PAYLOAD_FIELD, SCHEMA_VERSION
 from app.jobs.events import EventPublisher
 from app.jobs.models import ErrorCode, Event, EventError, EventStatus
 from tests.conftest import (
@@ -33,6 +33,7 @@ def test_an_event_is_a_single_payload_field_holding_its_json(
     redis_client: Redis,
 ) -> None:
     event = Event(
+        schema_version=SCHEMA_VERSION,
         job_id=JOB_ID,
         status=EventStatus.PROCESSING,
         emitted_at=datetime(2026, 11, 15, 10, 0, 1, 200_000, tzinfo=UTC),
@@ -49,6 +50,7 @@ def test_an_event_is_a_single_payload_field_holding_its_json(
 
 def test_an_error_event_carries_its_code_and_message(redis_client: Redis) -> None:
     event = Event(
+        schema_version=SCHEMA_VERSION,
         job_id=JOB_ID,
         status=EventStatus.ERROR,
         emitted_at=datetime(2026, 11, 15, 10, 0, 3, 500_000, tzinfo=UTC),
@@ -69,7 +71,12 @@ def test_events_are_kept_in_the_order_they_were_published(redis_client: Redis) -
 
     for status in statuses:
         publisher.publish(
-            Event(job_id=JOB_ID, status=status, emitted_at=datetime.now(UTC))
+            Event(
+                schema_version=SCHEMA_VERSION,
+                job_id=JOB_ID,
+                status=status,
+                emitted_at=datetime.now(UTC),
+            )
         )
 
     assert [
@@ -91,7 +98,12 @@ def test_the_stream_is_bounded(
     monkeypatch.setattr(redis_client, "xadd", recording_xadd)
 
     build_publisher(redis_client).publish(
-        Event(job_id=JOB_ID, status=EventStatus.DONE, emitted_at=datetime.now(UTC))
+        Event(
+            schema_version=SCHEMA_VERSION,
+            job_id=JOB_ID,
+            status=EventStatus.DONE,
+            emitted_at=datetime.now(UTC),
+        )
     )
 
     # Approximate trimming: Redis drops the oldest events once above the limit.

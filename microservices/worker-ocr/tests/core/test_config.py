@@ -25,7 +25,7 @@ def test_defaults() -> None:
     assert settings.ocr_consumer_group == "ocr-workers"
     assert settings.ocr_consumer_name == socket.gethostname()
     assert settings.ocr_queue_block_timeout == 5
-    assert settings.ocr_claim_min_idle == 60
+    assert settings.ocr_claim_min_idle == 20
     assert settings.ocr_events_max_length == 10_000
 
 

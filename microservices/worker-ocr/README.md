@@ -31,7 +31,7 @@ Backend                     Redis OCR                Shared Volume             W
    │                                                     ◀─ écrit result.json ─────┤
    │                             ◀──── XADD ocr:events  « done » ou « error » ─────┤
    │                                                     ◀─ supprime l'image ──────┤
-   │                             ◀──── XACK ───────────────────────────────────────┤
+   │                             ◀──── XACK + XDEL ────────────────────────────────┤
    ◀─ lit le statut, puis result.json, puis supprime jobs/{job_id}/
 ```
 
@@ -41,6 +41,9 @@ Backend                     Redis OCR                Shared Volume             W
 - **Aucun job perdu.** Un job pris reste « en attente d'acquittement » dans Redis jusqu'à la fin de
   son traitement. Au démarrage, le worker reprend ceux qu'il a laissés en plan. Un job abandonné
   depuis plus de `OCR_CLAIM_MIN_IDLE` secondes par un worker arrêté est repris par un autre.
+- **Un job terminé quitte Redis.** Un Redis Stream garde une entrée même acquittée : le worker
+  l'acquitte et la supprime en une seule transaction, sinon `ocr:jobs` grossirait sans fin. C'est
+  valable tant qu'un seul groupe lit ce flux.
 - **Redis ne porte que le statut.** Le résultat est un fichier, `jobs/{job_id}/result.json`, écrit
   sous un nom temporaire puis renommé : le backend ne lit jamais un fichier à moitié écrit.
   L'événement `done` n'est publié qu'une fois ce fichier complet.
@@ -66,10 +69,15 @@ Codes d'erreur publiés par le worker (leur sens et les réessais sont dans le
 | `IMAGE_UNREADABLE` | le moteur ne peut pas décoder l'image |
 | `NO_CARD_DETECTED` | le moteur ne trouve aucune carte |
 | `MODEL_UNAVAILABLE` | le moteur ne peut pas tourner (modèle non chargé, mémoire insuffisante) |
-| `INFERENCE_FAILED` | tout autre échec : erreur du moteur, sortie que le contrat refuse, `result.json` impossible à écrire |
+| `INFERENCE_FAILED` | tout autre échec : erreur du moteur, sortie que le contrat refuse, volume inaccessible (droits, erreur d'E/S), `result.json` impossible à écrire |
 
 Le texte qui accompagne un code est fixe : aucun chemin du volume ni message d'une bibliothèque ne
 sort du worker. Le détail d'une erreur est dans ses journaux.
+
+Les textes lus par le modèle (nom, code d'extension, numéro, rareté) sont nettoyés avant d'être
+écrits : les espaces et retours à la ligne autour sont retirés, ceux du milieu ramenés à un seul
+espace. Un texte vide devient `null` (champ non lu), ce n'est pas une erreur
+([contrat §5.3](../../docs/AI/workflow/contrat-backend-worker-ocr.md#53-fichier-résultat-worker--backend--jobsjob_idresultjson)).
 
 ## Structure
 
@@ -149,7 +157,7 @@ doit être encodé dans l'URL (`%23` pour `#`).
 | `OCR_CONSUMER_GROUP` | non | `ocr-workers` | Groupe que se partagent tous les workers OCR. |
 | `OCR_CONSUMER_NAME` | non | nom de la machine | Nom de ce worker dans le groupe : unique par worker, et identique d'un redémarrage à l'autre pour qu'il retrouve ses jobs. |
 | `OCR_QUEUE_BLOCK_TIMEOUT` | non | `5` | Durée d'une lecture bloquante de la file, en secondes (1-60). C'est aussi le délai maximal avant qu'un worker inactif prenne en compte une demande d'arrêt. |
-| `OCR_CLAIM_MIN_IDLE` | non | `60` | Temps, en secondes (1-3600), au bout duquel le job d'un worker qui ne répond plus est repris par un autre. À garder **au-dessus de la plus longue inférence**, sinon un job lent serait traité deux fois. |
+| `OCR_CLAIM_MIN_IDLE` | non | `20` | Temps, en secondes (1-3600), au bout duquel le job d'un worker qui ne répond plus est repris par un autre. À garder **au-dessus de la plus longue inférence**, sinon un job lent serait traité deux fois, et **en dessous de l'échéance d'un job** (30 s côté backend), sinon il est repris trop tard. À revoir avec le vrai modèle. |
 | `OCR_EVENTS_MAX_LENGTH` | non | `10000` | Nombre d'événements conservés dans le flux des statuts (100-1000000) ; les plus anciens sont supprimés. |
 
 Les noms des flux et du groupe sont des variables, pas des constantes : le contrat (§3) les donne
@@ -239,7 +247,7 @@ Pour regarder ce qui se passe dans Redis :
 ```bash
 redis-cli XRANGE ocr:events - +             # les événements publiés par le worker
 redis-cli XPENDING ocr:jobs ocr-workers     # les jobs pris et pas encore acquittés
-redis-cli XLEN ocr:jobs                     # le nombre d'entrées du flux des jobs
+redis-cli XLEN ocr:jobs                     # les jobs pas encore terminés (0 quand tout est traité)
 ```
 
 ## Logs
@@ -264,6 +272,7 @@ et au même format que le backend et le microservice TCG :
 | `Oversized job message dropped` | error | `message_size` |
 | `Job entry without payload dropped` | error | — |
 | `Unexpected error during inference` | error | `job_id`, `exc_type`, `stack_trace` |
+| `Image could not be accessed` | error | `job_id`, `exc_type`, `stack_trace` |
 | `Result file could not be written` | error | `job_id`, `exc_type`, `stack_trace` |
 | `Image could not be deleted` | error | `job_id`, `exc_type`, `stack_trace` |
 | `Unfinished jobs taken back` | warn | `jobs` |
@@ -293,27 +302,27 @@ pytest --cov                 # tests unitaires + couverture (seuil 50 %, périm�
 ```
 
 La CI (`.github/workflows/worker-ocr-ci.yaml`) lance ces mêmes commandes sur chaque PR qui touche
-ce dossier.
+ce dossier ou les exemples du contrat (`docs/AI/workflow/exemples-contrat-ocr/`), que les tests
+utilisent comme jeux d'essai.
 
 Le code (identifiants, commentaires, messages de log) est en anglais ; la documentation en français.
 
 ## Limites connues
 
-- **Le flux des jobs n'est pas purgé par le worker.** Un job acquitté reste dans `ocr:jobs` : un
-  Redis Stream garde ses entrées. Le worker borne le flux qu'il alimente (`ocr:events`, avec
-  `OCR_EVENTS_MAX_LENGTH`) ; celui des jobs est alimenté par le backend, et le contrat ne dit pas
-  encore qui le purge. À trancher avec le backend.
+- **Un job que personne ne prend reste dans `ocr:jobs`.** Le worker supprime une entrée quand il
+  l'acquitte ; tant qu'aucun worker ne tourne, les jobs déposés s'accumulent. Si un second groupe
+  devait lire ce flux un jour, la suppression à l'acquittement serait à revoir.
 - **L'image est supprimée même après une erreur réessayable.** Le contrat (§2) demande de supprimer
   l'image sur toute erreur, et prévoit (§6.2) que le backend réessaie `MODEL_UNAVAILABLE` et
   `INFERENCE_FAILED`. Pour réessayer, le backend doit donc écrire l'image à nouveau, sinon le second
   essai répond `IMAGE_NOT_FOUND`. À trancher avec le backend.
 - **Un job repris est rejoué en entier**, sauf si son `result.json` est déjà écrit : le traitement
   doit rester rejouable sans effet de bord.
-- **Un job repris à un worker arrêté est le plus souvent déjà expiré.** Avec les valeurs par défaut,
-  la reprise intervient après 60 secondes, quand l'échéance du job est passée : le worker répond
-  `JOB_EXPIRED` et supprime l'image, le backend ayant déjà constaté le dépassement de délai. Baisser
-  `OCR_CLAIM_MIN_IDLE` permet de terminer ces jobs à temps, sans descendre sous la durée de la plus
-  longue inférence.
+- **Un job repris à un worker arrêté a peu de temps devant lui.** Avec les valeurs par défaut, la
+  reprise intervient après 20 secondes, pour une échéance à 30 secondes côté backend : il reste une
+  dizaine de secondes pour le terminer. Passé l'échéance, le worker répond `JOB_EXPIRED` et supprime
+  l'image. `OCR_CLAIM_MIN_IDLE` est à régler avec le vrai modèle, sans descendre sous la durée de sa
+  plus longue inférence.
 - **Le nom du worker doit survivre à un redémarrage** pour qu'il retrouve aussitôt ses jobs. Si le
   nom change (pod recréé sous un autre nom), ses jobs sont repris comme ceux d'un worker arrêté,
   après `OCR_CLAIM_MIN_IDLE`.

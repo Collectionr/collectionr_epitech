@@ -58,8 +58,9 @@ class Settings(BaseSettings):
     # One blocking read of the queue: an idle worker notices a shutdown within it.
     ocr_queue_block_timeout: int = Field(default=5, ge=1, le=60)  # seconds
     # A job left unacknowledged this long belongs to a dead worker and is taken over.
-    # Keep it above the longest inference, or a slow job would be run twice.
-    ocr_claim_min_idle: int = Field(default=60, ge=1, le=3600)  # seconds
+    # Keep it above the longest inference, or a slow job would be run twice, and
+    # below the deadline the backend gives a job (30 s), or it is taken over too late.
+    ocr_claim_min_idle: int = Field(default=20, ge=1, le=3600)  # seconds
     # Number of status events kept in the events stream (older ones are trimmed).
     ocr_events_max_length: int = Field(default=10_000, ge=100, le=1_000_000)
 

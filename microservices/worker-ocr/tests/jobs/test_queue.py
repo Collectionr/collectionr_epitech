@@ -103,6 +103,20 @@ def test_a_claimed_job_stays_in_redis_until_it_is_acknowledged(
     assert queue.unacknowledged_count() == 0
 
 
+def test_an_acknowledged_job_leaves_the_stream(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    [_, waiting] = enqueue_jobs(queue, 2)
+    delivery = claim(queue)
+    # Taken or not, a job is still in the stream until it is acknowledged.
+    assert redis_client.xlen(JOBS_STREAM) == 2
+
+    queue.ack(delivery)
+
+    # Only the job nobody finished is left, and it is still handed out.
+    assert redis_client.xlen(JOBS_STREAM) == 1
+    assert job_id_of(claim(queue)) == waiting
+
+
 def test_a_job_goes_to_one_worker_only(redis_client: Redis) -> None:
     first = build_queue(redis_client, "worker-1")
     second = build_queue(redis_client, "worker-2")

@@ -7,7 +7,7 @@ from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.inference.stub_engine import StubEngine
-from app.jobs.contract import PAYLOAD_FIELD
+from app.jobs.contract import PAYLOAD_FIELD, SCHEMA_VERSION
 from app.jobs.models import Event, EventStatus, Job
 from app.jobs.queue import JobQueue
 from app.jobs.volume import SharedVolume
@@ -99,6 +99,7 @@ def test_only_the_events_of_the_pushed_jobs_are_followed(
 ) -> None:
     # Left in the stream by an earlier run.
     earlier = Event(
+        schema_version=SCHEMA_VERSION,
         job_id="00000000-0000-4000-8000-000000000000",
         status=EventStatus.DONE,
         emitted_at=datetime.now(UTC),
@@ -157,6 +158,7 @@ def test_a_worker_that_keeps_the_images_is_reported(
 
 def test_an_event_off_contract_is_ignored(script: Redis, capsys: Output) -> None:
     valid = Event(
+        schema_version=SCHEMA_VERSION,
         job_id="00000000-0000-4000-8000-000000000000",
         status=EventStatus.PROCESSING,
         emitted_at=NOW,
