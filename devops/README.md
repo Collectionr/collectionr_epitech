@@ -150,7 +150,7 @@ Depuis n'importe quel dossier du repo, après avoir créé les Secrets et import
 
 ```bash
 ./devops/scripts/deploy.sh --light   # PostgreSQL + Redis OCR + Redis TCG + Backend (postes 8 Go)
-./devops/scripts/deploy.sh           # profil complet (+ Frontend)
+./devops/scripts/deploy.sh           # profil complet (+ Frontend + Microservice TCG)
 ./devops/scripts/deploy.sh --status  # affiche le mode actuel, sans rien relancer
 ./devops/scripts/deploy.sh --help    # aide
 ```
@@ -238,10 +238,37 @@ docker save collectionr-frontend:dev | sudo k3s ctr images import -
 
 ## Microservice TCG (`tcg`)
 
-Pas encore déployé : aucun `devops/k3s/tcg.yaml` pour l'instant. À prévoir dans ce manifest :
+Image construite en local, depuis la racine du repo :
 
-- ⚠️ `APP_ENV=dev` sur le namespace `development` : l'image démarre avec `APP_ENV=staging` par défaut, ce qui désactive `/docs` et `/openapi.json` (même logique que `NODE_ENV=production` pour le Backend).
-- Port `8000`, `/health` hors de tout préfixe (même contrat que le Backend). Image et variables : voir `microservices/tcg/README.md`.
+```bash
+docker build -t collectionr-tcg:dev microservices/tcg/
+docker save collectionr-tcg:dev | sudo k3s ctr images import -
+./devops/scripts/deploy.sh          # le profil complet inclut le Microservice TCG
+```
+
+> ⚠️ macOS (Rancher Desktop / OrbStack) : pas d'import, comme pour le Backend.
+
+- **Service interne** : appelé par le Backend, jamais exposé aux clients, donc **pas d'Ingress**.
+  Adresse dans le cluster : `http://tcg.development.svc.cluster.local:8000`.
+- **Profil complet seulement, et optionnel** pour l'instant : si l'image `collectionr-tcg:dev` est absente, `deploy.sh` le
+  saute avec un avertissement au lieu d'échouer. Il deviendra obligatoire, et passera dans `--light`, quand le Backend l'appellera.
+- Même base PostgreSQL que le Backend (Secret `postgresql-credentials`). Il ne crée ni ne migre aucune table.
+- ⚠️ `APP_ENV=dev` dans le ConfigMap `tcg-config` : l'image démarre en `staging` par défaut, ce qui désactive `/docs` et `/openapi.json`.
+- Port `8000`, utilisateur non-root (uid `10001`). `/health` est hors préfixe : `200` si PostgreSQL répond, `503` sinon.
+- Probes : `readiness` sur `/health` (plus de trafic si PostgreSQL est en panne), `liveness` sur le port (pas de
+  redémarrage en boucle pendant une panne de PostgreSQL).
+- Redis TCG n'est pas encore utilisé par le code : `REDIS_URL` sera ajouté quand le microservice le branchera.
+- Détails du service (variables, logs) : [`microservices/tcg/README.md`](../microservices/tcg/README.md).
+
+Tester, **terminal 1** (tunnel à laisser ouvert) :
+```bash
+kubectl port-forward -n development svc/tcg 8000:8000
+```
+**Terminal 2** :
+```bash
+curl -i http://localhost:8000/health
+```
+✅ `HTTP/1.1 200 OK` et `"status":"ok"`. Documentation de l'API : `http://localhost:8000/docs` dans le navigateur.
 
 ---
 

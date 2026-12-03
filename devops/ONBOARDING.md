@@ -183,7 +183,7 @@ kubectl apply -f devops/k3s/namespace.yaml
 
 ### 3.2 Construire et importer les images
 
-➡️ Sections **« Backend »** et **« Frontend »** de [`devops/README.md`](./README.md).
+➡️ Sections **« Backend »**, **« Frontend »** et **« Microservice TCG »** de [`devops/README.md`](./README.md).
 
 Exemple pour le Backend, sous Linux / Windows (WSL2) :
 ```bash
@@ -196,6 +196,7 @@ docker save collectionr-backend:dev | sudo k3s ctr images import -
 Quelle image pour quel mode ?
 - `deploy.sh --light` → image **Backend** seulement.
 - `deploy.sh` (complet) → images **Backend + Frontend** (sinon le Frontend reste en `ErrImagePull`).
+  Le **Microservice TCG** est optionnel pour l'instant : sans son image, `deploy.sh` le saute avec un avertissement.
 
 ⚠️ **Après chaque `git pull` de `dev` qui touche le Backend**, reconstruis l'image, réimporte-la, puis redémarre le Pod
 (le tag `:dev` ne change pas, donc sans redémarrage le Pod garde l'ancienne image) :
@@ -207,7 +208,7 @@ kubectl rollout restart deployment/backend --namespace development
 
 Lance **une seule** des deux commandes :
 ```bash
-./devops/scripts/deploy.sh           # complet (avec Frontend)
+./devops/scripts/deploy.sh           # complet (avec Frontend et Microservice TCG)
 ./devops/scripts/deploy.sh --light   # léger : PostgreSQL + Redis + Backend (postes 8 Go)
 ```
 

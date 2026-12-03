@@ -1,0 +1,124 @@
+# =============================================================================
+# Microservice TCG (FastAPI) — COLLR-772
+#
+# Service interne : appelé par le Backend, jamais exposé aux clients (pas d'Ingress).
+# Se connecte à la même base PostgreSQL que le Backend (le schéma appartient au
+# Backend : le TCG ne crée ni ne migre aucune table). Voir microservices/tcg/README.md.
+#
+# Image locale : docker build -t collectionr-tcg:dev microservices/tcg/
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tcg-config
+  namespace: development
+  labels:
+    app.kubernetes.io/name: tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: config
+    app.kubernetes.io/managed-by: kubectl
+data:
+  # L'image démarre en "staging" par défaut (/docs désactivé) : "dev" en local.
+  APP_ENV: "dev"
+  LOG_LEVEL: "debug"
+  DATABASE_POOL_MAX: "5"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tcg
+  namespace: development
+  labels:
+    app.kubernetes.io/name: tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: microservice
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tcg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tcg
+        app.kubernetes.io/part-of: collectionr
+        app.kubernetes.io/component: microservice
+    spec:
+      # Le TCG n'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Utilisateur "tcg" créé par le Dockerfile du microservice.
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: tcg
+          image: collectionr-tcg:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+          # Réglages non secrets : ConfigMap tcg-config (ci-dessus).
+          envFrom:
+            - configMapRef:
+                name: tcg-config
+          # Secrets, et URL assemblée à partir des Secrets ($(…) ne fonctionne que dans env).
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_DB
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgresql.development.svc.cluster.local:5432/$(POSTGRES_DB)"
+          # Prêt seulement si PostgreSQL répond (/health renvoie 503 sinon) : le Service ne lui envoie rien d'ici là.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # Vivant tant que le processus répond sur son port : une panne de PostgreSQL ne doit pas
+          # faire redémarrer le TCG en boucle (d'où tcpSocket, et non /health).
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tcg
+  namespace: development
+  labels:
+    app.kubernetes.io/name: tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: microservice
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  selector:
+    app.kubernetes.io/name: tcg
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
