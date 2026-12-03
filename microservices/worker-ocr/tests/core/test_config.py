@@ -55,6 +55,21 @@ def test_invalid_values_are_rejected(overrides: dict[str, object]) -> None:
         build_settings(**overrides)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "Redis://:s3cr3t-pwd@localhost:6379/0",
+        " redis://:s3cr3t-pwd@localhost:6379/0",
+        "http://:s3cr3t-pwd@localhost:6379/0",
+    ],
+)
+def test_a_rejected_redis_url_is_never_quoted_in_the_error(url: str) -> None:
+    with pytest.raises(ValidationError) as error:
+        build_settings(redis_url=url)
+
+    assert "s3cr3t-pwd" not in str(error.value)
+
+
 def test_redis_url_is_masked() -> None:
     settings = build_settings()
     assert "secret" in REDIS_URL

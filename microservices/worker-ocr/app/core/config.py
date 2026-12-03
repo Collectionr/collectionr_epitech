@@ -10,8 +10,14 @@ REDIS_URL_SCHEMES = ("redis://", "rediss://")
 class Settings(BaseSettings):
     """Worker configuration, read from the environment then from `.env`."""
 
+    # hide_input_in_errors: a validation error never quotes the value it rejects.
+    # SecretStr alone is not enough, Pydantic copies the raw input (REDIS_URL and
+    # its password) into its error message.
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # Same values as the backend's LOG_LEVEL (pino): one setting can serve both.

@@ -4,6 +4,8 @@ import logging
 import signal
 from types import FrameType
 
+from pydantic import ValidationError
+
 from app.core.config import get_settings
 from app.core.json_logging import configure_logging
 from app.core.redis_client import create_redis_client
@@ -15,6 +17,10 @@ from app.jobs.store import JobStore
 logger = logging.getLogger(__name__)
 
 SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+EXIT_INVALID_CONFIGURATION = 1
+# Level used to report an invalid configuration: LOG_LEVEL may be the faulty variable.
+STARTUP_LOG_LEVEL = "info"
 
 
 def install_signal_handlers(consumer: JobConsumer) -> None:
@@ -28,15 +34,34 @@ def install_signal_handlers(consumer: JobConsumer) -> None:
         signal.signal(shutdown_signal, request_shutdown)
 
 
+def invalid_variables(error: ValidationError) -> list[str]:
+    """Names of the environment variables that failed validation, never their values."""
+    return sorted({str(detail["loc"][0]).upper() for detail in error.errors()})
+
+
 def main() -> int:
-    settings = get_settings()
+    # Startup errors are logged without their message: the configuration holds the
+    # Redis password, and the libraries quote what they reject.
+    try:
+        settings = get_settings()
+    except ValidationError as error:
+        configure_logging(STARTUP_LOG_LEVEL)
+        logger.critical(
+            "Invalid configuration", extra={"variables": invalid_variables(error)}
+        )
+        return EXIT_INVALID_CONFIGURATION
     configure_logging(settings.log_level)
 
     # The model is loaded once, before any job is taken.
     engine = create_engine(settings)
     engine.load()
 
-    client = create_redis_client(settings)
+    try:
+        client = create_redis_client(settings)
+    except ValueError:
+        # redis-py quotes pieces of the URL in this message (a "#" in the password).
+        logger.critical("REDIS_URL cannot be parsed")
+        return EXIT_INVALID_CONFIGURATION
     consumer = JobConsumer(
         queue=JobQueue(client),
         store=JobStore(client, ttl=settings.ocr_result_ttl),

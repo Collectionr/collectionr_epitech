@@ -3,11 +3,18 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from redis.exceptions import RedisError
 
 from app.inference.engine import InferenceEngine, InferenceError
-from app.jobs.models import Job, JobError, JobErrorCode, JobResult, JobStatus
+from app.jobs.models import (
+    Job,
+    JobError,
+    JobErrorCode,
+    JobResult,
+    JobStatus,
+    extract_job_id,
+)
 from app.jobs.queue import JobQueue
 from app.jobs.store import JobStore
 
@@ -17,7 +24,14 @@ logger = logging.getLogger(__name__)
 REDIS_RETRY_DELAY_SECONDS = 2.0
 
 _INTERNAL_ERROR_MESSAGE = "Unexpected error during inference"
+_INVALID_MESSAGE_MESSAGE = "Invalid job message: image_path is missing or invalid"
 _MAX_ATTEMPTS_MESSAGE = "Job abandoned: the worker stopped too many times on it"
+
+_FINISHED_STATUSES = frozenset({JobStatus.DONE, JobStatus.ERROR})
+
+# What a job result can hold. Checked on the engine output inside the job's error
+# handling: a model returning, say, numpy types fails that job, not the worker.
+_ENGINE_OUTPUT = TypeAdapter(dict[str, JsonValue])
 
 
 class JobConsumer:
@@ -76,15 +90,32 @@ class JobConsumer:
                 "Interrupted jobs put back in the queue", extra={"jobs": count}
             )
 
-    def _handle(self, message: str) -> None:
+    def _handle(self, raw: bytes) -> None:
+        try:
+            message = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # Not even text: dropped with its exact bytes, so it cannot block the queue.
+            logger.error(
+                "Unreadable job message dropped", extra={"message_size": len(raw)}
+            )
+            self._queue.ack(raw)
+            return
+
         try:
             job = Job.model_validate_json(message)
         except ValidationError:
-            # No usable job_id: there is no status to update, the message is dropped.
-            logger.error(
-                "Invalid job message dropped", extra={"message_size": len(message)}
+            self._reject(message)
+            self._queue.ack(raw)
+            return
+
+        if self._store.get_status(job.job_id) in _FINISHED_STATUSES:
+            # Its result is already stored: only the acknowledgement was lost (Redis
+            # cut between the two). Running it again could overwrite a good result.
+            logger.warning(
+                "Finished job found in the queue, not run again",
+                extra={"job_id": job.job_id},
             )
-            self._queue.ack(message)
+            self._queue.ack(raw)
             return
 
         attempt = self._store.register_attempt(job.job_id)
@@ -96,7 +127,7 @@ class JobConsumer:
             result = self._execute(job)
 
         self._store.save_result(result)
-        self._queue.ack(message)
+        self._queue.ack(raw)
         logger.info(
             "Job finished",
             extra={
@@ -113,7 +144,7 @@ class JobConsumer:
         data: dict[str, JsonValue] | None = None
         error: JobError | None = None
         try:
-            data = self._engine.predict(job.image_path)
+            data = _ENGINE_OUTPUT.validate_python(self._engine.predict(job.image_path))
         except InferenceError as inference_error:
             error = JobError(
                 code=JobErrorCode.INFERENCE_FAILED, message=str(inference_error)
@@ -137,19 +168,41 @@ class JobConsumer:
             duration_ms=duration_ms,
         )
 
+    def _reject(self, message: str) -> None:
+        """An invalid message: failed for the producer when its job_id is usable."""
+        job_id = extract_job_id(message)
+        if job_id is None:
+            # No usable job_id: there is no status to update, the message is dropped.
+            logger.error(
+                "Invalid job message dropped", extra={"message_size": len(message)}
+            )
+            return
+        logger.error("Invalid job message rejected", extra={"job_id": job_id})
+        self._store.save_result(
+            self._failed_without_running(
+                job_id, JobErrorCode.INVALID_MESSAGE, _INVALID_MESSAGE_MESSAGE
+            )
+        )
+
     def _abandon(self, job: Job) -> JobResult:
         """A job that keeps interrupting the worker is failed instead of retried."""
-        now = datetime.now(UTC)
         logger.error(
             "Job abandoned after too many attempts",
             extra={"job_id": job.job_id, "max_attempts": self._max_attempts},
         )
+        return self._failed_without_running(
+            job.job_id, JobErrorCode.MAX_ATTEMPTS_EXCEEDED, _MAX_ATTEMPTS_MESSAGE
+        )
+
+    @staticmethod
+    def _failed_without_running(
+        job_id: str, code: JobErrorCode, message: str
+    ) -> JobResult:
+        now = datetime.now(UTC)
         return JobResult(
-            job_id=job.job_id,
+            job_id=job_id,
             status=JobStatus.ERROR,
-            error=JobError(
-                code=JobErrorCode.MAX_ATTEMPTS_EXCEEDED, message=_MAX_ATTEMPTS_MESSAGE
-            ),
+            error=JobError(code=code, message=message),
             started_at=now,
             finished_at=now,
             duration_ms=0,

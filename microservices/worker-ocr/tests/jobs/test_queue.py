@@ -4,7 +4,7 @@ from redis import Redis
 from app.jobs.keys import PENDING_QUEUE_KEY, PROCESSING_QUEUE_KEY
 from app.jobs.models import Job
 from app.jobs.queue import JobQueue
-from app.jobs.replies import as_int, as_text
+from app.jobs.replies import as_bytes, as_int, as_text
 
 TIMEOUT = 1
 
@@ -53,11 +53,36 @@ def test_a_claimed_job_stays_in_redis_until_it_is_acknowledged(
 
     message = queue.claim(TIMEOUT)
     assert message is not None
-    assert redis_client.lrange(PROCESSING_QUEUE_KEY, 0, -1) == [message]
+    assert redis_client.lrange(PROCESSING_QUEUE_KEY, 0, -1) == [message.decode()]
 
     queue.ack(message)
     assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
     assert redis_client.llen(PENDING_QUEUE_KEY) == 0
+
+
+def test_a_message_that_is_not_utf8_is_claimed_and_acknowledged_as_raw_bytes(
+    redis_client: Redis,
+) -> None:
+    # The client decodes its replies: the queue must not, or this message would make
+    # the Redis command itself fail on every read.
+    unreadable = b"\xff\xfe not utf-8"
+    redis_client.lpush(PENDING_QUEUE_KEY, unreadable)
+    queue = JobQueue(redis_client)
+
+    message = queue.claim(TIMEOUT)
+
+    assert message == unreadable
+    queue.ack(message)
+    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+
+
+def test_requeue_interrupted_moves_an_unreadable_message_without_decoding_it(
+    redis_client: Redis,
+) -> None:
+    redis_client.lpush(PROCESSING_QUEUE_KEY, b"\xff\xfe not utf-8")
+
+    assert JobQueue(redis_client).requeue_interrupted() == 1
+    assert redis_client.llen(PENDING_QUEUE_KEY) == 1
 
 
 def test_interrupted_jobs_go_back_in_front_of_the_queue_in_order(
@@ -84,8 +109,12 @@ def test_replies_of_an_unexpected_type_are_rejected() -> None:
     assert as_text(None) is None
     assert as_text("value") == "value"
     assert as_int(3) == 3
+    assert as_bytes(None) is None
+    assert as_bytes(b"value") == b"value"
     # A client created without decode_responses returns bytes.
     with pytest.raises(TypeError):
         as_text(b"value")
     with pytest.raises(TypeError):
         as_int("3")
+    with pytest.raises(TypeError):
+        as_bytes("value")

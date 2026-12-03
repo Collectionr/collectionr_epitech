@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+from pydantic import JsonValue
 from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -100,13 +101,13 @@ def test_an_unexpected_exception_fails_the_job_without_leaking_details(
     assert store.get_status("card-2") is JobStatus.DONE
 
 
-def test_invalid_messages_are_dropped(
+def test_messages_without_a_usable_job_id_are_dropped(
     redis_client: Redis, caplog: pytest.LogCaptureFixture
 ) -> None:
     engine = ScriptedEngine()
     consumer, queue, store = build_consumer(redis_client, engine)
     redis_client.lpush(PENDING_QUEUE_KEY, "not json")
-    redis_client.lpush(PENDING_QUEUE_KEY, '{"job_id": "no-image"}')
+    redis_client.lpush(PENDING_QUEUE_KEY, '["card-9", "x.jpg"]')
     redis_client.lpush(PENDING_QUEUE_KEY, '{"job_id": "a:b", "image_path": "x.jpg"}')
     submit(queue, store, "card-1")
 
@@ -118,6 +119,108 @@ def test_invalid_messages_are_dropped(
     assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
     dropped = [r for r in caplog.records if r.message == "Invalid job message dropped"]
     assert len(dropped) == 3
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        '{"job_id": "no-image"}',
+        '{"job_id": "no-image", "image_path": ""}',
+        '{"job_id": "no-image", "image_path": "' + "x" * 513 + '"}',
+    ],
+)
+def test_an_invalid_message_with_a_usable_job_id_fails_that_job(
+    redis_client: Redis, message: str
+) -> None:
+    # Without a result, the producer would see the job `pending` until it expires.
+    engine = ScriptedEngine()
+    consumer, queue, store = build_consumer(redis_client, engine)
+    store.set_status("no-image", JobStatus.PENDING)
+    redis_client.lpush(PENDING_QUEUE_KEY, message)
+    submit(queue, store, "card-1")
+
+    consumer.run()
+
+    rejected = result_of(store, "no-image")
+    assert store.get_status("no-image") is JobStatus.ERROR
+    assert rejected.error is not None
+    assert rejected.error.code is JobErrorCode.INVALID_MESSAGE
+    assert engine.calls == ["jobs/card-1/input.jpg"]
+    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+
+
+def test_a_message_that_is_not_utf8_is_dropped_and_does_not_block_the_queue(
+    redis_client: Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = ScriptedEngine()
+    consumer, queue, store = build_consumer(redis_client, engine)
+    redis_client.lpush(PENDING_QUEUE_KEY, b"\xff\xfe not utf-8")
+    submit(queue, store, "card-1")
+
+    with caplog.at_level(logging.ERROR):
+        consumer.run()
+
+    assert engine.calls == ["jobs/card-1/input.jpg"]
+    assert store.get_status("card-1") is JobStatus.DONE
+    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    assert redis_client.llen(PENDING_QUEUE_KEY) == 0
+    assert "Unreadable job message dropped" in caplog.messages
+
+
+def test_a_finished_job_found_again_in_the_queue_is_not_run_again(
+    redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(consumer_module, "REDIS_RETRY_DELAY_SECONDS", 0)
+    engine = ScriptedEngine()
+    consumer, queue, store = build_consumer(redis_client, engine)
+    submit(queue, store, "card-1")
+    real_ack = queue.ack
+    outages = [RedisConnectionError("Error 111 connecting to redis-ocr:6379")]
+
+    # Redis cuts after the result is saved, before the job leaves the processing list.
+    def ack_after_one_outage(message: bytes) -> None:
+        if outages:
+            raise outages.pop()
+        real_ack(message)
+
+    monkeypatch.setattr(queue, "ack", ack_after_one_outage)
+
+    with caplog.at_level(logging.WARNING):
+        consumer.run()
+
+    assert engine.calls == ["jobs/card-1/input.jpg"]
+    assert store.get_status("card-1") is JobStatus.DONE
+    assert result_of(store, "card-1").data == {"name": "Pikachu"}
+    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    assert "Finished job found in the queue, not run again" in caplog.messages
+
+
+class NonJsonOutputEngine(ScriptedEngine):
+    """A model that returns values JSON cannot hold (bytes, numpy types...)."""
+
+    def predict(self, image_path: str) -> dict[str, JsonValue]:
+        output = super().predict(image_path)
+        if "raw-output" in image_path:
+            return {"mask": b"\x00\x01"}  # type: ignore[dict-item]
+        return output
+
+
+def test_an_engine_output_that_is_not_json_fails_only_that_job(
+    redis_client: Redis,
+) -> None:
+    consumer, queue, store = build_consumer(redis_client, NonJsonOutputEngine())
+    submit(queue, store, "raw-output-1")
+    submit(queue, store, "card-2")
+
+    consumer.run()
+
+    failed = result_of(store, "raw-output-1")
+    assert failed.error is not None
+    assert failed.error.code is JobErrorCode.INTERNAL_ERROR
+    assert failed.data is None
+    assert store.get_status("card-2") is JobStatus.DONE
 
 
 def test_jobs_left_unfinished_by_a_previous_run_are_processed_first(

@@ -55,7 +55,14 @@ stockage métier.
 - `job_id` : 1 à 64 caractères parmi `A-Z a-z 0-9 _ -` (un UUID convient).
 - `image_path` : chemin de l'image, relatif au Shared Volume.
 - Le producteur écrit le statut `pending` **avant** de pousser le job. Les champs supplémentaires
-  sont ignorés ; un message invalide est journalisé puis supprimé.
+  sont ignorés.
+- Un message invalide (`image_path` absent ou trop long…) dont le `job_id` est utilisable reçoit un
+  résultat `error` (`invalid_message`) : le producteur n'attend pas l'expiration du statut. Sans
+  `job_id` utilisable (JSON illisible, message qui n'est pas de l'UTF-8…), il est journalisé puis
+  supprimé : il ne bloque jamais la file.
+- Un job dont le statut est déjà `done` ou `error` n'est pas relancé s'il réapparaît dans la file
+  (accusé de réception perdu pendant une coupure de Redis). Pour soumettre à nouveau un même
+  `job_id`, le producteur repasse d'abord son statut à `pending`, comme pour un nouveau job.
 
 **Résultat** (`result:ocr:{job_id}`) :
 
@@ -76,7 +83,8 @@ En cas d'échec, `status` vaut `error`, `data` vaut `null` et `error` contient `
 | `error.code` | Cause |
 | --- | --- |
 | `inference_failed` | le moteur n'a pas pu traiter l'image |
-| `internal_error` | erreur inattendue pendant l'inférence (détail dans les logs uniquement) |
+| `internal_error` | erreur inattendue pendant l'inférence, ou sortie du moteur que JSON ne peut pas représenter (détail dans les logs uniquement) |
+| `invalid_message` | message du job invalide (`image_path` absent, vide ou de plus de 512 caractères) |
 | `max_attempts_exceeded` | le worker s'est arrêté trop de fois sur ce job |
 
 Le contenu de `data` sera défini avec le modèle réel et le contrat backend ↔ Worker OCR (COLLR-622).
@@ -130,7 +138,10 @@ uv pip compile pyproject.toml --extra dev --universal --python-version 3.12 -c r
 ## Configuration
 
 Les variables sont lues dans l'environnement, puis dans `.env`. Elles sont validées au démarrage
-(`app/core/config.py`) ; une valeur invalide empêche le démarrage.
+(`app/core/config.py`) ; une valeur invalide empêche le démarrage (code de sortie `1`). Le log
+`Invalid configuration` donne alors le **nom** des variables en cause, jamais leur valeur :
+`REDIS_URL` peut contenir le mot de passe. Un caractère spécial du mot de passe (`#`, `@`, `/`…)
+doit être encodé dans l'URL (`%23` pour `#`).
 
 | Variable | Obligatoire | Défaut | Description |
 | --- | --- | --- | --- |
@@ -236,11 +247,16 @@ et au même format que le backend et le microservice TCG :
 | `Job started` | info | `job_id`, `attempt` |
 | `Job finished` | info | `job_id`, `status`, `duration_ms`, `error_code` |
 | `Invalid job message dropped` | error | `message_size` |
+| `Unreadable job message dropped` | error | `message_size` |
+| `Invalid job message rejected` | error | `job_id` |
+| `Finished job found in the queue, not run again` | warn | `job_id` |
 | `Unexpected error during inference` | error | `job_id`, `exc_type`, `stack_trace` |
 | `Job abandoned after too many attempts` | error | `job_id`, `max_attempts` |
 | `Interrupted jobs put back in the queue` | warn | `jobs` |
 | `Redis unavailable, retrying` | warn | `error_type` |
 | `Shutdown requested` | info | `signal` |
+| `Invalid configuration` | fatal | `variables` |
+| `REDIS_URL cannot be parsed` | fatal | — |
 
 Une exception n'est journalisée **que par son type** et sa pile d'appels, jamais par son message :
 un message d'erreur Redis peut contenir l'hôte ou l'URL de l'instance. Aucun secret ni URL de

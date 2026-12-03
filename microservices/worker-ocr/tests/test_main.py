@@ -1,3 +1,5 @@
+import json
+import logging
 import signal
 from collections.abc import Callable, Iterator
 from types import FrameType
@@ -75,6 +77,59 @@ def test_redis_is_closed_even_if_the_consumer_crashes(
         main_module.main()
 
     assert closed == [True]
+
+
+@pytest.fixture
+def startup_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Iterator[pytest.CaptureFixture[str]]:
+    """Real logging on a captured stdout, restored afterwards; settings not cached."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
+    get_settings.cache_clear()
+    yield capsys
+    get_settings.cache_clear()
+    root.handlers[:] = saved_handlers
+    root.setLevel(saved_level)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "Redis://:s3cr3t-pwd@localhost:6379/0",
+        " redis://:s3cr3t-pwd@localhost:6379/0",
+        "http://:s3cr3t-pwd@localhost:6379/0",
+    ],
+)
+def test_an_invalid_configuration_stops_without_leaking_the_password(
+    startup_output: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+) -> None:
+    monkeypatch.setenv("REDIS_URL", url)
+
+    assert main_module.main() == main_module.EXIT_INVALID_CONFIGURATION
+
+    output = startup_output.readouterr()
+    [entry] = [json.loads(line) for line in output.out.splitlines()]
+    assert entry["msg"] == "Invalid configuration"
+    assert entry["variables"] == ["REDIS_URL"]
+    assert "s3cr3t" not in output.out + output.err
+
+
+def test_an_unparsable_redis_url_stops_without_leaking_the_password(
+    startup_output: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A "#" in a password that is not percent-encoded ends the URL early: redis-py
+    # then quotes what it took for the port, the start of the password.
+    monkeypatch.setenv("REDIS_URL", "redis://:s3c#r3t-pwd@localhost:6379/0")
+
+    assert main_module.main() == main_module.EXIT_INVALID_CONFIGURATION
+
+    output = startup_output.readouterr()
+    assert "REDIS_URL cannot be parsed" in output.out
+    assert "s3c" not in output.out + output.err
 
 
 def test_shutdown_signals_stop_the_consumer(

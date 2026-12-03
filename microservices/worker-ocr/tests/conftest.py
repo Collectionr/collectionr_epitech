@@ -52,7 +52,7 @@ class DrainingQueue(JobQueue):
         super().__init__(client)
         self.on_empty: Callable[[], None] = lambda: None
 
-    def claim(self, timeout: int) -> str | None:
+    def claim(self, timeout: int) -> bytes | None:
         if self.pending_count() == 0:
             self.on_empty()
             return None
