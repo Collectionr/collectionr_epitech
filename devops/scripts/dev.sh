@@ -96,7 +96,7 @@ case "$CONTEXTE" in
     erreur "Contexte actuel : $CONTEXTE (k3d). Ce script vise le cluster K3s CollectionR."
     echo "  -> k3d cluster stop <nom>"
     echo "  -> sudo systemctl start k3s"
-    echo "  -> kubectl config use-context default"
+    echo "  -> kubectl config use-context collectionr"
     exit 1
     ;;
 esac

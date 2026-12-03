@@ -3,8 +3,10 @@
 # deploy.sh — Lance les services CollectionR dans le cluster K3s local
 # =============================================================================
 #
-# Profil --light (Alpha) : PostgreSQL + Redis OCR + Redis TCG + Backend.
+# Profil --light (Alpha) : PostgreSQL + Redis OCR + Redis TCG + Backend
+#                          + purge RGPD quotidienne des comptes (CronJob).
 # Profil complet         : idem + Frontend (si frontend.yaml existe).
+#                          + Microservice TCG (si tcg.yaml existe).
 # Les Workers (OCR, TCG) seront ajoutés en Beta.
 #
 # Le mode choisi est mémorisé dans le cluster (ConfigMap collectionr-profile).
@@ -15,7 +17,7 @@
 # Prérequis :
 #   - K3s installé (setup-local.sh / setup-wsl2.sh / setup-macos.sh)
 #   - Secrets créés (voir la section "Secrets" de devops/README.md)
-#   - Images construites et importées (sections "Backend" et "Frontend" du README)
+#   - Images construites et importées (sections "Backend", "Frontend" et "Microservice TCG" du README)
 # =============================================================================
 
 set -euo pipefail
@@ -27,7 +29,7 @@ API_HOST="api.collectionr.localhost"
 
 # Messages d'aide valables sur tous les OS de l'équipe
 HINT_START_K3S="Linux/WSL : sudo systemctl start k3s · macOS : ouvre Rancher Desktop ou OrbStack"
-HINT_CONTEXT="kubectl config use-context default (Linux/WSL) ou rancher-desktop / orbstack (macOS). Liste des clusters : kubectl config get-contexts"
+HINT_CONTEXT="kubectl config use-context collectionr (Linux/WSL) ou rancher-desktop / orbstack (macOS). Liste des clusters : kubectl config get-contexts"
 
 # Secrets obligatoires avant tout déploiement
 REQUIRED_SECRETS=(
@@ -46,11 +48,13 @@ LIGHT_MANIFESTS=(
   "redis-tcg.yaml"
   "backend-config.yaml"
   "backend.yaml"
+  "purge-comptes.yaml"
 )
 
 # Manifests ajoutés en profil complet
 FULL_EXTRA_MANIFESTS=(
   "frontend.yaml"
+  "tcg.yaml"
 )
 
 # --- Petits outils d'affichage ----------------------------------------------
@@ -169,10 +173,15 @@ ok "Secrets présents"
 MANIFESTS=("${LIGHT_MANIFESTS[@]}")
 if [ "$PROFILE" = "complet" ]; then
   for m in "${FULL_EXTRA_MANIFESTS[@]}"; do
-    if [ -f "$K3S_DIR/$m" ]; then
-      MANIFESTS+=("$m")
-    else
+    if [ ! -f "$K3S_DIR/$m" ]; then
       warn "$m absent : ignoré pour l'instant"
+    # Microservice TCG : optionnel tant que le Backend ne l'appelle pas. Sans son image, on le saute
+    # au lieu d'échouer (liste des images du nœud : pas besoin de sudo, fonctionne aussi sur macOS).
+    elif [ "$m" = "tcg.yaml" ] && [[ "$(kubectl get nodes -o jsonpath='{.items[*].status.images[*].names}')" != *"collectionr-tcg:dev"* ]]; then
+      warn "Image collectionr-tcg:dev absente : Microservice TCG ignoré (optionnel pour l'instant)."
+      echo "   👉 Pour l'ajouter : section « Microservice TCG » de devops/README.md"
+    else
+      MANIFESTS+=("$m")
     fi
   done
 fi
@@ -215,6 +224,11 @@ wait_ready deployment backend \
 if [[ " ${MANIFESTS[*]} " == *" frontend.yaml "* ]]; then
   wait_ready deployment frontend \
     "image importée ? (Linux/WSL : sudo k3s crictl images | grep collectionr-frontend · macOS : voir la section Frontend du README). Sinon : kubectl logs -n $NAMESPACE deploy/frontend --tail=20"
+fi
+
+if [[ " ${MANIFESTS[*]} " == *" tcg.yaml "* ]]; then
+  wait_ready deployment tcg \
+    "image importée ? (Linux/WSL : sudo k3s crictl images | grep collectionr-tcg · macOS : voir la section Microservice TCG du README). Sinon : kubectl logs -n $NAMESPACE deploy/tcg --tail=20"
 fi
 
 # --- 9. Tester le Backend via Traefik (/health) ------------------------------

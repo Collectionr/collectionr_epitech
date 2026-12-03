@@ -1,0 +1,107 @@
+# =============================================================================
+# Purge quotidienne des comptes supprimés (RGPD Art. 17, S04 §7) — COLLR-544
+#
+# Anonymise chaque jour les comptes dont la date de purge (users.deletedAt) est
+# passée, avec la commande du Backend `npm run purge:accounts` (COLLR-762, ADR-018).
+# Code de sortie : 0 = succès, 1 = au moins un compte en échec (le Job est en échec).
+#
+# Même image et même configuration que l'API (la validation au démarrage est la
+# même) : si tu modifies l'environnement de backend.yaml, reporte-le ici.
+#
+# Lancer à la main : kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
+# =============================================================================
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: purge-comptes
+  namespace: development
+  labels:
+    app.kubernetes.io/name: purge-comptes
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: rgpd
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  # Chaque jour à 02:30 UTC : après 00:00 UTC (deletedAt est fixé à minuit UTC, ADR-018), en heure creuse.
+  schedule: "30 2 * * *"
+  timeZone: "Etc/UTC"
+  # Jamais deux purges en même temps.
+  concurrencyPolicy: Forbid
+  # Cluster éteint à 02:30 (poste local) : rattrapage au démarrage, jusqu'à 23 h plus tard.
+  startingDeadlineSeconds: 82800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: purge-comptes
+        app.kubernetes.io/part-of: collectionr
+        app.kubernetes.io/component: rgpd
+    spec:
+      # 1 nouvel essai si la purge échoue (base momentanément indisponible…).
+      backoffLimit: 1
+      # Arrêt forcé au-delà de 10 minutes.
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: purge-comptes
+            app.kubernetes.io/part-of: collectionr
+            app.kubernetes.io/component: rgpd
+        spec:
+          # Never : chaque essai garde son propre Pod, donc ses logs.
+          restartPolicy: Never
+          # La purge n'appelle pas l'API Kubernetes : pas de jeton.
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          containers:
+            - name: purge-comptes
+              image: collectionr-backend:dev
+              imagePullPolicy: IfNotPresent
+              # --silent : sans l'en-tête de npm, seules les lignes JSON du Backend sont écrites.
+              command: ["npm", "run", "--silent", "purge:accounts"]
+              securityContext:
+                allowPrivilegeEscalation: false
+              # Réglages non secrets : les mêmes que l'API (devops/k3s/backend-config.yaml).
+              envFrom:
+                - configMapRef:
+                    name: backend-config
+              # Secrets et URLs : copie de backend.yaml ($(…) ne fonctionne que dans env).
+              env:
+                - name: POSTGRES_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgresql-credentials
+                      key: POSTGRES_USER
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgresql-credentials
+                      key: POSTGRES_PASSWORD
+                - name: POSTGRES_DB
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgresql-credentials
+                      key: POSTGRES_DB
+                - name: DATABASE_URL
+                  value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgresql.development.svc.cluster.local:5432/$(POSTGRES_DB)"
+                - name: REDIS_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: redis-ocr-credentials
+                      key: password
+                - name: REDIS_URL
+                  value: "redis://:$(REDIS_PASSWORD)@redis-ocr.development.svc.cluster.local:6379"
+                - name: JWT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-credentials
+                      key: JWT_SECRET
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 256Mi
+                limits:
+                  memory: 512Mi

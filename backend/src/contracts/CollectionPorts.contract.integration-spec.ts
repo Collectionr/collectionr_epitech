@@ -212,6 +212,28 @@ describe('PrismaCollectionRepository - what only the real store proves (COLLR-41
     expect(stored.gradingNote).toBe(9.5);
   });
 
+  it('creates two distinct entries under two simultaneous valid adds', async () => {
+    const { collection, catalogue: seeded } = await newCollection();
+    const createEntry = (): CardEntry =>
+      CardEntry.create({
+        collectionId: collection.id,
+        cardId: seeded.cardId,
+        quantity: 2,
+        condition: 'NM',
+        language: 'fr',
+      });
+
+    const entries = await Promise.all([
+      repository.addCardEntry(createEntry()),
+      repository.addCardEntry(createEntry()),
+    ]);
+
+    const stored = await prisma.cardEntry.findMany({
+      where: { collectionId: collection.id, cardId: seeded.cardId },
+    });
+    expect(stored.map((row) => row.id).sort()).toEqual(entries.map((entry) => entry.id).sort());
+  });
+
   it('reports CardNotFoundError (not a database error) for a card of another licence', async () => {
     const { collection, catalogue: seeded } = await newCollection();
     const entry = CardEntry.create({
