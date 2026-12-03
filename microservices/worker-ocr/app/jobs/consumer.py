@@ -18,6 +18,7 @@ from app.inference.engine import (
 from app.jobs.contract import MESSAGE_MAX_BYTES, SCHEMA_VERSION
 from app.jobs.events import EventPublisher
 from app.jobs.models import (
+    RETRYABLE_ERROR_CODES,
     CardResult,
     ErrorCode,
     Event,
@@ -102,7 +103,8 @@ class JobConsumer:
     Life of a job (contract §2): `processing` is published, the image is read from
     the shared volume, the result file is written there, `done` or `error` is
     published, the image is deleted and the job is acknowledged. Redis only carries
-    the status, never the result.
+    the status, never the result. The image is kept after a failure the backend may
+    queue again: the next attempt reads it.
 
     A failing job never stops the worker; a Redis outage is waited out. Redis may
     deliver a job twice: handling it again is harmless (contract §1, §7).
@@ -257,7 +259,11 @@ class JobConsumer:
             self._publish(job.job_id, EventStatus.DONE)
         else:
             self._publish(job.job_id, EventStatus.ERROR, failure)
-        self._delete_image(job)
+        # After a failure the backend may queue again, the image stays: the next
+        # attempt reads the same file. The backend removes the folder of the job
+        # once it gives up (contract §6.2).
+        if failure is None or failure not in RETRYABLE_ERROR_CODES:
+            self._delete_image(job)
         logger.info(
             "Job finished",
             extra={

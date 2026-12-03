@@ -7,7 +7,8 @@ Plays the backend's part of the contract
 volume, appends the job to the jobs stream, follows the status events, then reads
 each result file and deletes the job's folder.
 Exit code: 0 if every job ended as expected, in FIFO order and with its image
-deleted by the worker, 1 otherwise, 2 if Redis is unreachable.
+deleted by the worker (kept after a failure the backend may retry), 1 otherwise,
+2 if Redis is unreachable.
 """
 
 import argparse
@@ -33,7 +34,13 @@ from app.jobs.contract import (
     PAYLOAD_FIELD,
     SCHEMA_VERSION,
 )
-from app.jobs.models import Event, EventStatus, Job, ResultFile
+from app.jobs.models import (
+    RETRYABLE_ERROR_CODES,
+    Event,
+    EventStatus,
+    Job,
+    ResultFile,
+)
 from app.jobs.queue import JobQueue
 from app.jobs.replies import as_entries, as_read_entries
 from app.jobs.volume import SharedVolume
@@ -185,7 +192,7 @@ def report(
 ) -> bool:
     """Prints the summary. True if the worker did what the contract says."""
     as_expected = True
-    images_deleted = True
+    images_as_expected = True
     print("\n  #  status      duration  error")
     for number, job in enumerate(jobs, start=1):
         status = tracking.statuses[job.job_id]
@@ -194,16 +201,25 @@ def report(
         # `done` comes with a valid result file, `error` with none.
         consistent = (result is not None) == (status is EventStatus.DONE)
         as_expected = as_expected and status is expected and consistent
-        images_deleted = images_deleted and not volume.has_image(job)
-        print(_summary_line(number, status, result, tracking.events.get(job.job_id)))
+        event = tracking.events.get(job.job_id)
+        # The worker keeps the image only after a failure the backend may retry.
+        kept_for_a_retry = (
+            event is not None
+            and event.error is not None
+            and event.error.code in RETRYABLE_ERROR_CODES
+        )
+        images_as_expected = images_as_expected and (
+            volume.has_image(job) == kept_for_a_retry
+        )
+        print(_summary_line(number, status, result, event))
 
     fifo = tracking.started == [
         job.job_id for job in jobs if job.job_id in tracking.started
     ] and len(tracking.started) == len(jobs)
     print(f"\nexpected outcome for every job: {'yes' if as_expected else 'NO'}")
     print(f"processed in FIFO order:        {'yes' if fifo else 'NO'}")
-    print(f"images deleted by the worker:   {'yes' if images_deleted else 'NO'}")
-    return as_expected and fifo and images_deleted
+    print(f"images kept only for a retry:   {'yes' if images_as_expected else 'NO'}")
+    return as_expected and fifo and images_as_expected
 
 
 def _summary_line(

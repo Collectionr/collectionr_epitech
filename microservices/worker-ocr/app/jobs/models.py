@@ -203,6 +203,13 @@ class ErrorCode(StrEnum):
     INFERENCE_FAILED = "INFERENCE_FAILED"
 
 
+# Failures the backend may queue again (contract §6.2). Whether a failure can be
+# retried is fixed by its code: the event carries no `retryable` field.
+RETRYABLE_ERROR_CODES = frozenset(
+    {ErrorCode.MODEL_UNAVAILABLE, ErrorCode.INFERENCE_FAILED}
+)
+
+
 class EventError(BaseModel):
     model_config = _CONTRACT_CONFIG
 
