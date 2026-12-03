@@ -1,331 +1,661 @@
-import logging
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
 
 import pytest
-from pydantic import JsonValue
-from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.jobs import consumer as consumer_module
-from app.jobs.keys import PENDING_QUEUE_KEY, PROCESSING_QUEUE_KEY
-from app.jobs.models import Job, JobErrorCode, JobResult, JobStatus
-from app.jobs.queue import JobQueue
-from app.jobs.store import JobStore
-from tests.conftest import ScriptedEngine, build_consumer
+from app.jobs.contract import MESSAGE_MAX_BYTES, PAYLOAD_FIELD
+from app.jobs.models import Event, Job
+from tests.conftest import (
+    EVENTS_STREAM,
+    JOB_LIFETIME,
+    JOBS_STREAM,
+    NOW,
+    READING,
+    Worker,
+    build_job,
+    build_worker,
+    entries_of,
+    logged,
+)
+
+Logs = pytest.LogCaptureFixture
+
+REDIS_HOST = "redis-ocr"
 
 
-def submit(queue: JobQueue, store: JobStore, name: str) -> Job:
-    """What the producer does: status `pending`, then the job in the queue."""
-    job = Job(job_id=name, image_path=f"jobs/{name}/input.jpg")
-    store.set_status(job.job_id, JobStatus.PENDING)
-    queue.enqueue(job)
-    return job
+def restarted(worker: Worker, **options: Any) -> Worker:
+    """Another worker on the same Redis and volume: a restart, or a second worker."""
+    return build_worker(worker.client, worker.root, **options)
 
 
-def result_of(store: JobStore, job_id: str) -> JobResult:
-    result = store.get_result(job_id)
+def take_without_finishing(worker: Worker) -> None:
+    """A worker that takes the next job and dies before acknowledging it."""
+    worker.queue.ensure_group()
+    assert worker.queue.claim(timeout=1) is not None
+
+
+def fail_once[**P, T](function: Callable[P, T], *, on_call: int = 1) -> Callable[P, T]:
+    """Wraps `function`: its call number `on_call` hits a Redis outage instead."""
+    calls = 0
+
+    def wrapper(*arguments: P.args, **keywords: P.kwargs) -> T:
+        nonlocal calls
+        calls += 1
+        if calls == on_call:
+            raise RedisConnectionError(f"Error 111 connecting to {REDIS_HOST}:6379")
+        return function(*arguments, **keywords)
+
+    return wrapper
+
+
+@pytest.fixture
+def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(consumer_module, "REDIS_RETRY_DELAY_SECONDS", 0)
+
+
+# --- A job from start to end -------------------------------------------------
+
+
+def test_a_job_goes_from_processing_to_done(worker: Worker) -> None:
+    job = worker.submit()
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    result = worker.volume.read_result(job.job_id)
     assert result is not None
-    return result
+    assert result.produced_at == NOW
+    assert result.result.name == "Pikachu"
+    assert result.result.set_number == "058/102"
+    assert result.result.language == "en"
+    assert result.result.confidence == 0.9
+    assert result.result.model_version == "scripted-1"
+    assert result.result.processing_ms >= 0
+    # What the engine could not read stays empty: no guess.
+    assert result.result.set_code is None
+    assert result.result.rarity is None
+    assert not worker.volume.has_image(job)
+    assert worker.queue.unacknowledged_count() == 0
 
 
-def test_a_job_goes_from_pending_to_processing_to_done(redis_client: Redis) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    job = submit(queue, store, "card-1")
-    seen_during_inference: list[JobStatus | None] = []
-    engine.on_predict = lambda _: seen_during_inference.append(
-        store.get_status(job.job_id)
-    )
-    assert store.get_status(job.job_id) is JobStatus.PENDING
+def test_the_steps_of_a_job_follow_the_order_of_the_contract(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = worker.submit()
+    seen: list[tuple[str, bool, bool, int]] = []
+    publish = worker.events.publish
 
-    consumer.run()
+    def recording_publish(event: Event) -> None:
+        seen.append(
+            (
+                event.status,
+                worker.volume.read_result(job.job_id) is not None,
+                worker.volume.has_image(job),
+                worker.queue.unacknowledged_count(),
+            )
+        )
+        publish(event)
 
-    assert seen_during_inference == [JobStatus.PROCESSING]
-    assert store.get_status(job.job_id) is JobStatus.DONE
-    result = result_of(store, job.job_id)
-    assert result.status is JobStatus.DONE
-    assert result.data == {"name": "Pikachu"}
-    assert result.error is None
-    assert result.duration_ms >= 0
-    assert result.started_at <= result.finished_at
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    monkeypatch.setattr(worker.events, "publish", recording_publish)
+
+    worker.consumer.run()
+
+    # status, result written, image still there, job not acknowledged yet
+    assert seen == [("processing", False, True, 1), ("done", True, True, 1)]
 
 
-def test_jobs_are_processed_first_in_first_out(redis_client: Redis) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    for name in ("first", "second", "third"):
-        submit(queue, store, name)
+def test_jobs_are_processed_first_in_first_out(worker: Worker) -> None:
+    jobs = [worker.submit() for _ in range(3)]
 
-    consumer.run()
+    worker.consumer.run()
 
-    assert engine.calls == [
-        "jobs/first/input.jpg",
-        "jobs/second/input.jpg",
-        "jobs/third/input.jpg",
+    assert worker.engine.calls == [job.job_id for job in jobs]
+    assert [event.job_id for event in worker.published() if event.status == "done"] == [
+        job.job_id for job in jobs
     ]
 
 
-def test_an_inference_failure_marks_the_job_as_error_and_the_worker_goes_on(
-    redis_client: Redis,
-) -> None:
-    consumer, queue, store = build_consumer(redis_client, ScriptedEngine())
-    submit(queue, store, "fail-1")
-    submit(queue, store, "card-2")
+def test_every_event_follows_the_contract(worker: Worker) -> None:
+    worker.submit()
+    worker.submit(b"no-card")
 
-    consumer.run()
+    worker.consumer.run()
 
-    failed = result_of(store, "fail-1")
-    assert store.get_status("fail-1") is JobStatus.ERROR
-    assert failed.error is not None
-    assert failed.error.code is JobErrorCode.INFERENCE_FAILED
-    assert failed.error.message == "Unreadable image"
-    assert failed.data is None
-    assert store.get_status("card-2") is JobStatus.DONE
-
-
-def test_an_unexpected_exception_fails_the_job_without_leaking_details(
-    redis_client: Redis, caplog: pytest.LogCaptureFixture
-) -> None:
-    consumer, queue, store = build_consumer(redis_client, ScriptedEngine())
-    submit(queue, store, "crash-1")
-    submit(queue, store, "card-2")
-
-    with caplog.at_level(logging.ERROR):
-        consumer.run()
-
-    crashed = result_of(store, "crash-1")
-    assert crashed.error is not None
-    assert crashed.error.code is JobErrorCode.INTERNAL_ERROR
-    assert "CUDA" not in crashed.error.message
-    assert any(record.exc_info for record in caplog.records)
-    assert store.get_status("card-2") is JobStatus.DONE
+    raw = entries_of(worker.client, EVENTS_STREAM)
+    assert len(raw) == 4
+    for fields in raw:
+        assert list(fields) == [PAYLOAD_FIELD.encode()]
+        event = json.loads(fields[PAYLOAD_FIELD.encode()])
+        assert event["schema_version"] == 1
+        assert event["emitted_at"] == "2026-11-15T10:00:00.000Z"
+        # The error only on an error, and never the result of the reading.
+        assert ("error" in event) == (event["status"] == "error")
+        assert set(event) <= {
+            "schema_version",
+            "job_id",
+            "status",
+            "emitted_at",
+            "error",
+        }
 
 
-def test_messages_without_a_usable_job_id_are_dropped(
-    redis_client: Redis, caplog: pytest.LogCaptureFixture
-) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    redis_client.lpush(PENDING_QUEUE_KEY, "not json")
-    redis_client.lpush(PENDING_QUEUE_KEY, '["card-9", "x.jpg"]')
-    redis_client.lpush(PENDING_QUEUE_KEY, '{"job_id": "a:b", "image_path": "x.jpg"}')
-    submit(queue, store, "card-1")
-
-    with caplog.at_level(logging.ERROR):
-        consumer.run()
-
-    assert engine.calls == ["jobs/card-1/input.jpg"]
-    assert store.get_status("card-1") is JobStatus.DONE
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    dropped = [r for r in caplog.records if r.message == "Invalid job message dropped"]
-    assert len(dropped) == 3
+# --- Failures of the inference -------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "message",
+    ("image", "code"),
     [
-        '{"job_id": "no-image"}',
-        '{"job_id": "no-image", "image_path": ""}',
-        '{"job_id": "no-image", "image_path": "' + "x" * 513 + '"}',
+        (b"fail", "INFERENCE_FAILED"),
+        (b"unreadable", "IMAGE_UNREADABLE"),
+        (b"no-card", "NO_CARD_DETECTED"),
+        (b"no-model", "MODEL_UNAVAILABLE"),
+        (b"crash", "INFERENCE_FAILED"),
     ],
 )
-def test_an_invalid_message_with_a_usable_job_id_fails_that_job(
-    redis_client: Redis, message: str
+def test_a_failure_of_the_engine_is_reported_with_its_code(
+    worker: Worker, image: bytes, code: str
 ) -> None:
-    # Without a result, the producer would see the job `pending` until it expires.
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    store.set_status("no-image", JobStatus.PENDING)
-    redis_client.lpush(PENDING_QUEUE_KEY, message)
-    submit(queue, store, "card-1")
+    job = worker.submit(image)
 
-    consumer.run()
+    worker.consumer.run()
 
-    rejected = result_of(store, "no-image")
-    assert store.get_status("no-image") is JobStatus.ERROR
-    assert rejected.error is not None
-    assert rejected.error.code is JobErrorCode.INVALID_MESSAGE
-    assert engine.calls == ["jobs/card-1/input.jpg"]
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    assert worker.statuses_of(job) == ["processing", f"error:{code}"]
+    assert worker.volume.read_result(job.job_id) is None
+    assert not worker.volume.has_image(job)
+    assert worker.queue.unacknowledged_count() == 0
 
 
-def test_a_message_that_is_not_utf8_is_dropped_and_does_not_block_the_queue(
-    redis_client: Redis, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("image", [b"fail", b"crash", b"no-model"])
+def test_what_the_engine_said_never_reaches_the_backend(
+    worker: Worker, image: bytes
 ) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    redis_client.lpush(PENDING_QUEUE_KEY, b"\xff\xfe not utf-8")
-    submit(queue, store, "card-1")
+    worker.submit(image)
 
-    with caplog.at_level(logging.ERROR):
-        consumer.run()
+    worker.consumer.run()
 
-    assert engine.calls == ["jobs/card-1/input.jpg"]
-    assert store.get_status("card-1") is JobStatus.DONE
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    assert redis_client.llen(PENDING_QUEUE_KEY) == 0
-    assert "Unreadable job message dropped" in caplog.messages
+    # The last event: the error.
+    last = entries_of(worker.client, EVENTS_STREAM)[-1]
+    payload = last[PAYLOAD_FIELD.encode()].decode()
+    assert "CUDA" not in payload
+    assert "/data/ocr" not in payload
+    assert json.loads(payload)["error"]["message"] in {
+        "Inference failed",
+        "Model is not available",
+    }
 
 
-def test_a_finished_job_found_again_in_the_queue_is_not_run_again(
-    redis_client: Redis,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+def test_a_failed_job_does_not_stop_the_worker(worker: Worker) -> None:
+    failed = worker.submit(b"crash")
+    following = worker.submit()
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(failed) == ["processing", "error:INFERENCE_FAILED"]
+    assert worker.statuses_of(following) == ["processing", "done"]
+
+
+def test_an_unexpected_error_is_logged_with_its_stack(
+    worker: Worker, caplog: Logs
 ) -> None:
-    monkeypatch.setattr(consumer_module, "REDIS_RETRY_DELAY_SECONDS", 0)
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    submit(queue, store, "card-1")
-    real_ack = queue.ack
-    outages = [RedisConnectionError("Error 111 connecting to redis-ocr:6379")]
+    job = worker.submit(b"crash")
 
-    # Redis cuts after the result is saved, before the job leaves the processing list.
-    def ack_after_one_outage(message: bytes) -> None:
-        if outages:
-            raise outages.pop()
-        real_ack(message)
+    worker.consumer.run()
 
-    monkeypatch.setattr(queue, "ack", ack_after_one_outage)
-
-    with caplog.at_level(logging.WARNING):
-        consumer.run()
-
-    assert engine.calls == ["jobs/card-1/input.jpg"]
-    assert store.get_status("card-1") is JobStatus.DONE
-    assert result_of(store, "card-1").data == {"name": "Pikachu"}
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    assert "Finished job found in the queue, not run again" in caplog.messages
+    [entry] = logged(caplog, "Unexpected error during inference")
+    assert entry["job_id"] == job.job_id
+    assert entry["exc_info"] is not None
 
 
-class NonJsonOutputEngine(ScriptedEngine):
-    """A model that returns values JSON cannot hold (bytes, numpy types...)."""
-
-    def predict(self, image_path: str) -> dict[str, JsonValue]:
-        output = super().predict(image_path)
-        if "raw-output" in image_path:
-            return {"mask": b"\x00\x01"}  # type: ignore[dict-item]
-        return output
-
-
-def test_an_engine_output_that_is_not_json_fails_only_that_job(
-    redis_client: Redis,
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "x" * 101},
+        {"name": ""},
+        {"confidence": 1.5},
+        {"confidence": float("nan")},
+        {"language": "de"},
+        {"set_number": 36},
+    ],
+)
+def test_a_reading_the_contract_refuses_fails_that_job_only(
+    worker: Worker, changes: dict[str, Any]
 ) -> None:
-    consumer, queue, store = build_consumer(redis_client, NonJsonOutputEngine())
-    submit(queue, store, "raw-output-1")
-    submit(queue, store, "card-2")
+    worker.engine.reading = replace(READING, **changes)
+    job = worker.submit()
 
-    consumer.run()
+    worker.consumer.run()
 
-    failed = result_of(store, "raw-output-1")
-    assert failed.error is not None
-    assert failed.error.code is JobErrorCode.INTERNAL_ERROR
-    assert failed.data is None
-    assert store.get_status("card-2") is JobStatus.DONE
+    assert worker.statuses_of(job) == ["processing", "error:INFERENCE_FAILED"]
+    assert worker.volume.read_result(job.job_id) is None
+    assert worker.queue.unacknowledged_count() == 0
 
 
-def test_jobs_left_unfinished_by_a_previous_run_are_processed_first(
-    redis_client: Redis, caplog: pytest.LogCaptureFixture
+def test_a_missing_image_is_reported_without_calling_the_engine(
+    worker: Worker,
 ) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    submit(queue, store, "first")
-    submit(queue, store, "second")
-    # A previous run took the first job and died before finishing it.
-    JobQueue(redis_client).claim(1)
-    store.set_status("first", JobStatus.PROCESSING)
+    job = worker.submit(content=None)
 
-    with caplog.at_level(logging.WARNING):
-        consumer.run()
+    worker.consumer.run()
 
-    assert engine.calls == ["jobs/first/input.jpg", "jobs/second/input.jpg"]
-    assert store.get_status("first") is JobStatus.DONE
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    assert "Interrupted jobs put back in the queue" in caplog.messages
+    assert worker.statuses_of(job) == ["processing", "error:IMAGE_NOT_FOUND"]
+    assert worker.engine.calls == []
 
 
-def test_a_job_that_keeps_interrupting_the_worker_is_abandoned(
-    redis_client: Redis,
+def test_a_result_that_cannot_be_written_fails_the_job(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, caplog: Logs
 ) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine, max_attempts=2)
-    submit(queue, store, "poison")
-    # The worker already started this job twice without finishing it.
-    store.register_attempt("poison")
-    store.register_attempt("poison")
+    def full_disk(result: object) -> None:
+        raise OSError("No space left on device")
 
-    consumer.run()
+    monkeypatch.setattr(worker.volume, "write_result", full_disk)
+    job = worker.submit()
 
-    assert engine.calls == []
-    abandoned = result_of(store, "poison")
-    assert store.get_status("poison") is JobStatus.ERROR
-    assert abandoned.error is not None
-    assert abandoned.error.code is JobErrorCode.MAX_ATTEMPTS_EXCEEDED
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "error:INFERENCE_FAILED"]
+    assert len(logged(caplog, "Result file could not be written")) == 1
+    assert not worker.volume.has_image(job)
 
 
-def test_stop_ends_the_loop_once_the_current_job_is_over(redis_client: Redis) -> None:
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    submit(queue, store, "first")
-    submit(queue, store, "second")
-    engine.on_predict = lambda _: consumer.stop()
-
-    consumer.run()
-
-    assert engine.calls == ["jobs/first/input.jpg"]
-    assert store.get_status("first") is JobStatus.DONE
-    assert store.get_status("second") is JobStatus.PENDING
-    assert queue.pending_count() == 1
-
-
-def test_a_redis_outage_is_waited_out_and_the_interrupted_job_is_retried(
-    redis_client: Redis,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+def test_an_image_that_cannot_be_deleted_does_not_fail_the_job(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, caplog: Logs
 ) -> None:
-    monkeypatch.setattr(consumer_module, "REDIS_RETRY_DELAY_SECONDS", 0)
-    engine = ScriptedEngine()
-    consumer, queue, store = build_consumer(redis_client, engine)
-    submit(queue, store, "card-1")
-    real_save_result = store.save_result
-    outages = [RedisConnectionError("Error 111 connecting to redis-ocr:6379")]
+    def locked(job: Job) -> None:
+        raise PermissionError("Access denied")
 
-    def save_result_after_one_outage(result: JobResult) -> None:
-        if outages:
-            raise outages.pop()
-        real_save_result(result)
+    monkeypatch.setattr(worker.volume, "delete_image", locked)
+    job = worker.submit()
 
-    monkeypatch.setattr(store, "save_result", save_result_after_one_outage)
+    worker.consumer.run()
 
-    with caplog.at_level(logging.WARNING):
-        consumer.run()
-
-    assert engine.calls == ["jobs/card-1/input.jpg", "jobs/card-1/input.jpg"]
-    assert store.get_status("card-1") is JobStatus.DONE
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    [warning] = [
-        r for r in caplog.records if r.message == "Redis unavailable, retrying"
-    ]
-    assert warning.__dict__["error_type"] == "ConnectionError"
-    assert "redis-ocr" not in caplog.text
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert len(logged(caplog, "Image could not be deleted")) == 1
+    assert worker.queue.unacknowledged_count() == 0
 
 
-def test_each_step_of_a_job_is_logged_with_its_id(
-    redis_client: Redis, caplog: pytest.LogCaptureFixture
+# --- Deadline ------------------------------------------------------------------
+
+
+def test_an_expired_job_is_not_processed(worker: Worker, caplog: Logs) -> None:
+    # The worker takes the job at the very moment its deadline is reached.
+    late = restarted(worker, clock=lambda: NOW + JOB_LIFETIME)
+    job = late.submit()
+
+    late.consumer.run()
+
+    # No `processing`: the job is refused before anything starts.
+    assert late.statuses_of(job) == ["error:JOB_EXPIRED"]
+    assert late.engine.calls == []
+    assert not late.volume.has_image(job)
+    assert late.queue.unacknowledged_count() == 0
+    assert logged(caplog, "Expired job not processed")[0]["job_id"] == job.job_id
+
+
+def test_a_job_is_processed_until_the_last_moment(worker: Worker) -> None:
+    on_time = restarted(
+        worker, clock=lambda: NOW + JOB_LIFETIME - timedelta(milliseconds=1)
+    )
+    job = on_time.submit()
+
+    on_time.consumer.run()
+
+    assert on_time.statuses_of(job) == ["processing", "done"]
+
+
+# --- Messages off contract -----------------------------------------------------
+
+
+def test_an_invalid_job_with_a_usable_id_is_answered(
+    worker: Worker, caplog: Logs
 ) -> None:
-    consumer, queue, store = build_consumer(redis_client, ScriptedEngine())
-    submit(queue, store, "fail-1")
+    job = build_job()
+    message = json.loads(job.model_dump_json()) | {"user_id": "user-42"}
+    worker.push_raw(json.dumps(message))
 
-    with caplog.at_level(logging.INFO):
-        consumer.run()
+    worker.consumer.run()
 
-    by_message = {record.message: record.__dict__ for record in caplog.records}
-    assert by_message["Worker started"]["engine"] == "scripted"
-    assert by_message["Job started"]["job_id"] == "fail-1"
-    assert by_message["Job started"]["attempt"] == 1
-    finished = by_message["Job finished"]
-    assert finished["job_id"] == "fail-1"
-    assert finished["status"] == "error"
-    assert finished["error_code"] == "inference_failed"
+    assert worker.statuses_of(job) == ["error:INVALID_JOB"]
+    assert worker.engine.calls == []
+    assert worker.queue.unacknowledged_count() == 0
+    [entry] = logged(caplog, "Invalid job message rejected")
+    assert entry["job_id"] == job.job_id
+    assert entry["fields"] == ["user_id"]
+    # Names of the faulty fields only: never what the message held.
+    assert "user-42" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("changes", "fields"),
+    [
+        ({"schema_version": 2}, ["schema_version"]),
+        ({"image_path": "jobs/../../secret/input.jpg"}, ["image_path"]),
+        ({"expires_at": "2026-11-15T09:00:00.000Z"}, ["expires_at"]),
+        (
+            {"attempt": 0, "image_mime_type": "image/gif"},
+            ["attempt", "image_mime_type"],
+        ),
+    ],
+)
+def test_the_faulty_fields_of_an_invalid_job_are_logged_by_name(
+    worker: Worker, caplog: Logs, changes: dict[str, Any], fields: list[str]
+) -> None:
+    job = build_job()
+    worker.push_raw(json.dumps(json.loads(job.model_dump_json()) | changes))
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["error:INVALID_JOB"]
+    assert logged(caplog, "Invalid job message rejected")[0]["fields"] == fields
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("payload", "log"),
+    [
+        (b"not json", "Invalid job message dropped"),
+        (b"[]", "Invalid job message dropped"),
+        (
+            b'{"job_id": "not-a-uuid", "schema_version": 1}',
+            "Invalid job message dropped",
+        ),
+        (b"\xff\xfe", "Unreadable job message dropped"),
+        (b"x" * (MESSAGE_MAX_BYTES + 1), "Oversized job message dropped"),
+    ],
+)
+def test_a_message_nobody_can_be_answered_for_is_dropped(
+    worker: Worker, caplog: Logs, payload: bytes, log: str
+) -> None:
+    worker.push_raw(payload)
+    following = worker.submit()
+
+    worker.consumer.run()
+
+    assert len(logged(caplog, log)) == 1
+    # Dropped for good, and the worker carries on with the next job.
+    assert worker.statuses_of(following) == ["processing", "done"]
+    assert len(worker.published()) == 2
+    assert worker.queue.unacknowledged_count() == 0
+
+
+def test_an_entry_without_payload_is_dropped(worker: Worker, caplog: Logs) -> None:
+    worker.client.xadd(JOBS_STREAM, {"other": "field"})
+
+    worker.consumer.run()
+
+    assert len(logged(caplog, "Job entry without payload dropped")) == 1
+    assert worker.published() == []
+    assert worker.queue.unacknowledged_count() == 0
+
+
+def test_a_field_name_coming_from_a_message_is_made_harmless_in_the_logs(
+    worker: Worker, caplog: Logs
+) -> None:
+    hostile = {f"field\n{number} injected": 1 for number in range(30)}
+    worker.push_raw(json.dumps(hostile))
+
+    worker.consumer.run()
+
+    [entry] = logged(caplog, "Invalid job message dropped")
+    fields = entry["fields"]
+    assert isinstance(fields, list)
+    assert len(fields) == 10
+    assert all("\n" not in name and " " not in name for name in fields)
+
+
+# --- A job delivered more than once ----------------------------------------------
+
+
+def test_a_job_delivered_again_is_answered_without_running_the_inference_twice(
+    worker: Worker, caplog: Logs
+) -> None:
+    job = worker.submit()
+    worker.consumer.run()
+
+    # The same job comes back, e.g. queued again by a backend that missed `done`.
+    again = restarted(worker)
+    again.submit(job=job)
+    again.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done", "done"]
+    assert again.engine.calls == []
+    assert not again.volume.has_image(job)
+    assert again.queue.unacknowledged_count() == 0
+    assert logged(caplog, "Job already has a result, not run again")[0]["job_id"] == (
+        job.job_id
+    )
+
+
+def test_a_result_already_written_is_announced_even_after_the_deadline(
+    worker: Worker,
+) -> None:
+    job = worker.submit()
+    worker.consumer.run()
+
+    late = restarted(worker, clock=lambda: NOW + timedelta(hours=1))
+    late.submit(job=job)
+    late.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done", "done"]
+
+
+def test_a_result_file_that_cannot_be_trusted_does_not_count_as_a_result(
+    worker: Worker,
+) -> None:
+    job = worker.submit()
+    (worker.root / "jobs" / job.job_id / "result.json").write_text("{", "utf-8")
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert worker.engine.calls == [job.job_id]
+    assert worker.volume.read_result(job.job_id) is not None
+
+
+# --- A worker that stopped in the middle of a job --------------------------------
+
+
+def test_a_worker_takes_back_the_job_it_left_unfinished(
+    worker: Worker, caplog: Logs
+) -> None:
+    job = worker.submit()
+    following = worker.submit()
+    take_without_finishing(worker)
+
+    again = restarted(worker)
+    again.consumer.run()
+
+    # The unfinished job first: it was queued before the other one.
+    assert again.engine.calls == [job.job_id, following.job_id]
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert again.queue.unacknowledged_count() == 0
+    assert logged(caplog, "Unfinished jobs taken back")[0]["jobs"] == 1
+
+
+def test_the_job_of_a_dead_worker_is_taken_over_by_another_one(
+    worker: Worker, caplog: Logs
+) -> None:
+    job = worker.submit()
+    take_without_finishing(worker)
+
+    other = restarted(worker, consumer="worker-2", claim_min_idle=0)
+    other.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert other.queue.unacknowledged_count() == 0
+    assert logged(caplog, "Jobs of a stopped worker taken over")[0]["jobs"] == 1
+
+
+def test_the_job_another_worker_is_running_is_left_to_it(worker: Worker) -> None:
+    worker.submit()
+    take_without_finishing(worker)
+
+    # Default settings of the tests: a job is abandoned after an hour only.
+    other = restarted(worker, consumer="worker-2")
+    other.consumer.run()
+
+    assert other.engine.calls == []
+    assert other.queue.unacknowledged_count() == 1
+
+
+# --- Shutdown --------------------------------------------------------------------
+
+
+def test_a_stop_requested_before_the_loop_leaves_the_jobs_in_the_queue(
+    worker: Worker,
+) -> None:
+    worker.submit()
+
+    worker.consumer.stop()
+    worker.consumer.run()
+
+    assert worker.engine.calls == []
+    assert worker.published() == []
+
+
+def test_a_stop_requested_during_a_job_lets_it_finish(worker: Worker) -> None:
+    job = worker.submit()
+    following = worker.submit()
+    worker.engine.on_predict = lambda image: worker.consumer.stop()
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert worker.queue.unacknowledged_count() == 0
+    # The next job was not taken: it waits for the next worker.
+    assert worker.statuses_of(following) == []
+    assert restarted(worker).queue.claim(timeout=1) is not None
+
+
+def test_a_stop_requested_while_taking_jobs_back_leaves_the_others_for_later(
+    worker: Worker,
+) -> None:
+    job = worker.submit()
+    following = worker.submit()
+    take_without_finishing(worker)
+    take_without_finishing(worker)
+
+    again = restarted(worker)
+    again.engine.on_predict = lambda image: again.consumer.stop()
+    again.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert worker.statuses_of(following) == []
+    assert again.queue.unacknowledged_count() == 1
+
+
+# --- Redis outage ----------------------------------------------------------------
+
+
+def test_a_redis_outage_is_waited_out(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, caplog: Logs, no_retry_delay: None
+) -> None:
+    job = worker.submit()
+    monkeypatch.setattr(worker.queue, "claim", fail_once(worker.queue.claim))
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    [entry] = logged(caplog, "Redis unavailable, retrying")
+    assert entry["error_type"] == "ConnectionError"
+    # The message of a Redis error may hold the address of the instance.
+    assert REDIS_HOST not in caplog.text
+
+
+def test_a_job_interrupted_by_a_redis_outage_is_taken_back(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, no_retry_delay: None
+) -> None:
+    job = worker.submit()
+    # Redis goes away when the worker announces the job.
+    monkeypatch.setattr(worker.events, "publish", fail_once(worker.events.publish))
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert worker.engine.calls == [job.job_id]
+    assert worker.queue.unacknowledged_count() == 0
+
+
+def test_a_result_written_before_a_redis_outage_is_not_computed_again(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, no_retry_delay: None
+) -> None:
+    job = worker.submit()
+    # Redis goes away once the result is on the volume, before `done` is published.
+    monkeypatch.setattr(
+        worker.events, "publish", fail_once(worker.events.publish, on_call=2)
+    )
+
+    worker.consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+    assert worker.engine.calls == [job.job_id]
+    assert not worker.volume.has_image(job)
+    assert worker.queue.unacknowledged_count() == 0
+
+
+def test_a_group_lost_with_the_data_of_redis_is_created_again(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, no_retry_delay: None
+) -> None:
+    claim = worker.queue.claim
+    wiped: list[bool] = []
+
+    def claim_after_a_wipe(timeout: int) -> object:
+        if not wiped:
+            # Redis restarted empty: the stream and its group are gone.
+            wiped.append(True)
+            worker.client.flushall()
+        return claim(timeout)
+
+    monkeypatch.setattr(worker.queue, "claim", claim_after_a_wipe)
+
+    worker.consumer.run()
+    job = restarted(worker).submit()
+    restarted(worker).consumer.run()
+
+    assert worker.statuses_of(job) == ["processing", "done"]
+
+
+# --- Logs ------------------------------------------------------------------------
+
+
+def test_the_life_of_a_job_is_logged(worker: Worker, info_logs: Logs) -> None:
+    job = worker.submit(job=build_job(attempt=2))
+
+    worker.consumer.run()
+
+    [started] = logged(info_logs, "Job started")
+    assert (started["job_id"], started["attempt"]) == (job.job_id, 2)
+    [finished] = logged(info_logs, "Job finished")
+    assert finished["job_id"] == job.job_id
+    assert finished["status"] == "done"
+    assert finished["error_code"] is None
     assert isinstance(finished["duration_ms"], int)
-    assert "Worker stopped" in by_message
+    assert logged(info_logs, "Worker started")[0]["engine"] == "scripted"
+    assert len(logged(info_logs, "Worker stopped")) == 1
+
+
+def test_a_failed_job_is_logged_with_its_error_code(
+    worker: Worker, info_logs: Logs
+) -> None:
+    worker.submit(b"no-card")
+
+    worker.consumer.run()
+
+    [finished] = logged(info_logs, "Job finished")
+    assert finished["status"] == "error"
+    assert finished["error_code"] == "NO_CARD_DETECTED"
+
+
+def test_the_logs_never_hold_what_was_read_off_the_card(
+    worker: Worker, info_logs: Logs
+) -> None:
+    worker.submit()
+
+    worker.consumer.run()
+
+    assert READING.name is not None
+    assert READING.name not in info_logs.text

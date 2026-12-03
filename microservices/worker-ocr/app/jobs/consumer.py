@@ -1,60 +1,120 @@
 import logging
+import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 
-from app.inference.engine import InferenceEngine, InferenceError
+from app.inference.engine import (
+    ImageUnreadableError,
+    InferenceEngine,
+    InferenceError,
+    ModelUnavailableError,
+    NoCardDetectedError,
+)
+from app.jobs.contract import MESSAGE_MAX_BYTES
+from app.jobs.events import EventPublisher
 from app.jobs.models import (
+    CardResult,
+    ErrorCode,
+    Event,
+    EventError,
+    EventStatus,
     Job,
-    JobError,
-    JobErrorCode,
-    JobResult,
-    JobStatus,
+    ResultFile,
     extract_job_id,
 )
-from app.jobs.queue import JobQueue
-from app.jobs.store import JobStore
+from app.jobs.queue import Delivery, JobQueue
+from app.jobs.volume import SharedVolume
 
 logger = logging.getLogger(__name__)
 
 # Pause before trying again when Redis does not answer.
 REDIS_RETRY_DELAY_SECONDS = 2.0
 
-_INTERNAL_ERROR_MESSAGE = "Unexpected error during inference"
-_INVALID_MESSAGE_MESSAGE = "Invalid job message: image_path is missing or invalid"
-_MAX_ATTEMPTS_MESSAGE = "Job abandoned: the worker stopped too many times on it"
+# Text of an error event. It is for the backend's logs: fixed per code, so that no
+# path of the volume, user data or library message can ever end up in it.
+_ERROR_MESSAGES = {
+    ErrorCode.INVALID_JOB: "Job message does not follow the contract",
+    ErrorCode.IMAGE_NOT_FOUND: "Image not found in the shared volume",
+    ErrorCode.IMAGE_UNREADABLE: "Image could not be decoded",
+    ErrorCode.NO_CARD_DETECTED: "No card found in the image",
+    ErrorCode.JOB_EXPIRED: "Job taken after its deadline",
+    ErrorCode.MODEL_UNAVAILABLE: "Model is not available",
+    ErrorCode.INFERENCE_FAILED: "Inference failed",
+}
 
-_FINISHED_STATUSES = frozenset({JobStatus.DONE, JobStatus.ERROR})
+# What an engine failure is called in the contract; any other one is INFERENCE_FAILED.
+_ENGINE_ERROR_CODES: tuple[tuple[type[InferenceError], ErrorCode], ...] = (
+    (ImageUnreadableError, ErrorCode.IMAGE_UNREADABLE),
+    (NoCardDetectedError, ErrorCode.NO_CARD_DETECTED),
+    (ModelUnavailableError, ErrorCode.MODEL_UNAVAILABLE),
+)
 
-# What a job result can hold. Checked on the engine output inside the job's error
-# handling: a model returning, say, numpy types fails that job, not the worker.
-_ENGINE_OUTPUT = TypeAdapter(dict[str, JsonValue])
+# Invalid fields are logged by name. A name can come from the message itself (an
+# unknown field): it is made harmless and the list is kept short.
+_UNSAFE_FIELD_CHARACTERS = re.compile(r"[^A-Za-z0-9_.]")
+_FIELD_NAME_MAX_LENGTH = 60
+_MAX_REPORTED_FIELDS = 10
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _invalid_fields(error: ValidationError) -> list[str]:
+    """Names of the fields that broke the contract, never their values."""
+    names = {
+        ".".join(str(part) for part in detail["loc"]) or detail["type"]
+        for detail in error.errors(include_input=False, include_context=False)
+    }
+    harmless = {
+        _UNSAFE_FIELD_CHARACTERS.sub("?", name)[:_FIELD_NAME_MAX_LENGTH]
+        for name in names
+    }
+    return sorted(harmless)[:_MAX_REPORTED_FIELDS]
+
+
+def _error_code(error: InferenceError) -> ErrorCode:
+    for error_type, code in _ENGINE_ERROR_CODES:
+        if isinstance(error, error_type):
+            return code
+    return ErrorCode.INFERENCE_FAILED
 
 
 class JobConsumer:
     """Takes the jobs one by one from the queue and runs the inference on each.
 
-    Status of a job: pending (set by the producer) -> processing -> done | error.
-    A failing job never stops the worker; a Redis outage is waited out.
+    Life of a job (contract §2): `processing` is published, the image is read from
+    the shared volume, the result file is written there, `done` or `error` is
+    published, the image is deleted and the job is acknowledged. Redis only carries
+    the status, never the result.
+
+    A failing job never stops the worker; a Redis outage is waited out. Redis may
+    deliver a job twice: handling it again is harmless (contract §1, §7).
     """
 
     def __init__(
         self,
         queue: JobQueue,
-        store: JobStore,
+        events: EventPublisher,
+        volume: SharedVolume,
         engine: InferenceEngine,
         *,
         block_timeout: int,
-        max_attempts: int,
+        claim_min_idle: int,
+        clock: Callable[[], datetime] = _now,
     ) -> None:
         self._queue = queue
-        self._store = store
+        self._events = events
+        self._volume = volume
         self._engine = engine
         self._block_timeout = block_timeout
-        self._max_attempts = max_attempts
+        self._claim_min_idle = claim_min_idle
+        self._clock = clock
         self._stop_requested = threading.Event()
 
     def stop(self) -> None:
@@ -63,17 +123,20 @@ class JobConsumer:
 
     def run(self) -> None:
         logger.info("Worker started", extra={"engine": self._engine.name})
-        # Jobs left in the processing list are only ours to take back when no job is
-        # running: at startup, and after a Redis outage that interrupted one.
+        # Jobs this worker left unacknowledged are taken back when none is running:
+        # at startup, and after a Redis outage that interrupted one.
         recovery_needed = True
         while not self._stop_requested.is_set():
             try:
                 if recovery_needed:
-                    self._requeue_interrupted_jobs()
+                    self._resume_unfinished_jobs()
                     recovery_needed = False
-                message = self._queue.claim(self._block_timeout)
-                if message is not None:
-                    self._handle(message)
+                self._take_over_abandoned_jobs()
+                if self._stop_requested.is_set():
+                    break
+                delivery = self._queue.claim(self._block_timeout)
+                if delivery is not None:
+                    self._handle(delivery)
             except RedisError as error:
                 logger.warning(
                     "Redis unavailable, retrying",
@@ -83,127 +146,179 @@ class JobConsumer:
                 self._stop_requested.wait(REDIS_RETRY_DELAY_SECONDS)
         logger.info("Worker stopped")
 
-    def _requeue_interrupted_jobs(self) -> None:
-        count = self._queue.requeue_interrupted()
-        if count > 0:
+    def _resume_unfinished_jobs(self) -> None:
+        # The group may be missing: first start, or a Redis that lost its data.
+        self._queue.ensure_group()
+        deliveries = self._queue.claim_unfinished()
+        if deliveries:
             logger.warning(
-                "Interrupted jobs put back in the queue", extra={"jobs": count}
+                "Unfinished jobs taken back", extra={"jobs": len(deliveries)}
             )
+        self._handle_all(deliveries)
 
-    def _handle(self, raw: bytes) -> None:
+    def _take_over_abandoned_jobs(self) -> None:
+        deliveries = self._queue.claim_abandoned(self._claim_min_idle)
+        if deliveries:
+            logger.warning(
+                "Jobs of a stopped worker taken over", extra={"jobs": len(deliveries)}
+            )
+        self._handle_all(deliveries)
+
+    def _handle_all(self, deliveries: list[Delivery]) -> None:
+        for delivery in deliveries:
+            if self._stop_requested.is_set():
+                # Left unacknowledged: taken back at the next start.
+                return
+            self._handle(delivery)
+
+    def _handle(self, delivery: Delivery) -> None:
+        job = self._read_job(delivery)
+        if job is not None:
+            self._process(job)
+        # Acknowledged in every case, an unusable message included: it would
+        # otherwise come back forever.
+        self._queue.ack(delivery)
+
+    def _read_job(self, delivery: Delivery) -> Job | None:
+        """The job of a delivery. None when its message is unusable (reported here)."""
+        raw = delivery.payload
+        if raw is None:
+            logger.error("Job entry without payload dropped")
+            return None
+        if len(raw) > MESSAGE_MAX_BYTES:
+            logger.error(
+                "Oversized job message dropped", extra={"message_size": len(raw)}
+            )
+            return None
         try:
             message = raw.decode("utf-8")
         except UnicodeDecodeError:
-            # Not even text: dropped with its exact bytes, so it cannot block the queue.
             logger.error(
                 "Unreadable job message dropped", extra={"message_size": len(raw)}
             )
-            self._queue.ack(raw)
-            return
-
+            return None
         try:
-            job = Job.model_validate_json(message)
-        except ValidationError:
-            self._reject(message)
-            self._queue.ack(raw)
-            return
+            return Job.model_validate_json(message)
+        except ValidationError as error:
+            self._reject(message, _invalid_fields(error))
+            return None
 
-        if self._store.get_status(job.job_id) in _FINISHED_STATUSES:
-            # Its result is already stored: only the acknowledgement was lost (Redis
-            # cut between the two). Running it again could overwrite a good result.
-            logger.warning(
-                "Finished job found in the queue, not run again",
-                extra={"job_id": job.job_id},
+    def _reject(self, message: str, fields: list[str]) -> None:
+        """A message off contract: `INVALID_JOB` for the backend if its id is usable."""
+        job_id = extract_job_id(message)
+        if job_id is None:
+            # Nobody to answer to: an event needs a valid job id.
+            logger.error(
+                "Invalid job message dropped",
+                extra={"message_size": len(message), "fields": fields},
             )
-            self._queue.ack(raw)
+            return
+        logger.error(
+            "Invalid job message rejected", extra={"job_id": job_id, "fields": fields}
+        )
+        self._publish(job_id, EventStatus.ERROR, ErrorCode.INVALID_JOB)
+
+    def _process(self, job: Job) -> None:
+        if self._volume.read_result(job.job_id) is not None:
+            # Delivered twice: the result is already written, only what followed was
+            # lost (the event or the acknowledgement). `done` is published again and
+            # the inference is not.
+            logger.warning(
+                "Job already has a result, not run again", extra={"job_id": job.job_id}
+            )
+            self._publish(job.job_id, EventStatus.DONE)
+            self._delete_image(job)
             return
 
-        attempt = self._store.register_attempt(job.job_id)
-        if attempt > self._max_attempts:
-            result = self._abandon(job)
-        else:
-            self._store.set_status(job.job_id, JobStatus.PROCESSING)
-            logger.info("Job started", extra={"job_id": job.job_id, "attempt": attempt})
-            result = self._execute(job)
+        if job.is_expired(self._clock()):
+            # Nobody waits for the answer any more: the image is not even opened.
+            logger.warning("Expired job not processed", extra={"job_id": job.job_id})
+            self._publish(job.job_id, EventStatus.ERROR, ErrorCode.JOB_EXPIRED)
+            self._delete_image(job)
+            return
 
-        self._store.save_result(result)
-        self._queue.ack(raw)
+        self._publish(job.job_id, EventStatus.PROCESSING)
+        logger.info("Job started", extra={"job_id": job.job_id, "attempt": job.attempt})
+        failure, duration_ms = self._execute(job)
+        # `done` only once the result file is complete on the volume: when the
+        # backend receives it, the file is there.
+        if failure is None:
+            self._publish(job.job_id, EventStatus.DONE)
+        else:
+            self._publish(job.job_id, EventStatus.ERROR, failure)
+        self._delete_image(job)
         logger.info(
             "Job finished",
             extra={
                 "job_id": job.job_id,
-                "status": result.status.value,
-                "duration_ms": result.duration_ms,
-                "error_code": result.error.code.value if result.error else None,
+                "status": (EventStatus.DONE if failure is None else EventStatus.ERROR),
+                "duration_ms": duration_ms,
+                "error_code": failure,
             },
         )
 
-    def _execute(self, job: Job) -> JobResult:
-        started_at = datetime.now(UTC)
+    def _execute(self, job: Job) -> tuple[ErrorCode | None, int]:
+        """Runs the inference and writes the result file.
+
+        Returns the failure, None on success, and the inference time in milliseconds.
+        """
+        if not self._volume.has_image(job):
+            return ErrorCode.IMAGE_NOT_FOUND, 0
+
         start = time.perf_counter()
-        data: dict[str, JsonValue] | None = None
-        error: JobError | None = None
         try:
-            data = _ENGINE_OUTPUT.validate_python(self._engine.predict(job.image_path))
-        except InferenceError as inference_error:
-            error = JobError(
-                code=JobErrorCode.INFERENCE_FAILED, message=str(inference_error)
+            reading = self._engine.predict(self._volume.image_file(job))
+            duration_ms = round((time.perf_counter() - start) * 1000)
+            # Checked here, inside the error handling: a model returning values the
+            # contract refuses (numpy types, overlong text) fails that job only.
+            result = CardResult(
+                name=reading.name,
+                set_code=reading.set_code,
+                set_number=reading.set_number,
+                language=reading.language,
+                rarity=reading.rarity,
+                confidence=reading.confidence,
+                model_version=self._engine.model_version,
+                processing_ms=duration_ms,
             )
+        except InferenceError as error:
+            return _error_code(error), round((time.perf_counter() - start) * 1000)
         except Exception:
             # Any model or library failure: the job fails, the worker carries on.
             logger.exception(
                 "Unexpected error during inference", extra={"job_id": job.job_id}
             )
-            error = JobError(
-                code=JobErrorCode.INTERNAL_ERROR, message=_INTERNAL_ERROR_MESSAGE
+            return ErrorCode.INFERENCE_FAILED, round(
+                (time.perf_counter() - start) * 1000
             )
-        duration_ms = round((time.perf_counter() - start) * 1000)
-        return JobResult(
-            job_id=job.job_id,
-            status=JobStatus.ERROR if error else JobStatus.DONE,
-            data=data,
-            error=error,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
-            duration_ms=duration_ms,
+
+        try:
+            self._volume.write_result(
+                ResultFile(job_id=job.job_id, produced_at=self._clock(), result=result)
+            )
+        except OSError:
+            logger.exception(
+                "Result file could not be written", extra={"job_id": job.job_id}
+            )
+            return ErrorCode.INFERENCE_FAILED, duration_ms
+        return None, duration_ms
+
+    def _publish(
+        self, job_id: str, status: EventStatus, failure: ErrorCode | None = None
+    ) -> None:
+        error = (
+            None
+            if failure is None
+            else EventError(code=failure, message=_ERROR_MESSAGES[failure])
+        )
+        self._events.publish(
+            Event(job_id=job_id, status=status, emitted_at=self._clock(), error=error)
         )
 
-    def _reject(self, message: str) -> None:
-        """An invalid message: failed for the producer when its job_id is usable."""
-        job_id = extract_job_id(message)
-        if job_id is None:
-            # No usable job_id: there is no status to update, the message is dropped.
-            logger.error(
-                "Invalid job message dropped", extra={"message_size": len(message)}
-            )
-            return
-        logger.error("Invalid job message rejected", extra={"job_id": job_id})
-        self._store.save_result(
-            self._failed_without_running(
-                job_id, JobErrorCode.INVALID_MESSAGE, _INVALID_MESSAGE_MESSAGE
-            )
-        )
-
-    def _abandon(self, job: Job) -> JobResult:
-        """A job that keeps interrupting the worker is failed instead of retried."""
-        logger.error(
-            "Job abandoned after too many attempts",
-            extra={"job_id": job.job_id, "max_attempts": self._max_attempts},
-        )
-        return self._failed_without_running(
-            job.job_id, JobErrorCode.MAX_ATTEMPTS_EXCEEDED, _MAX_ATTEMPTS_MESSAGE
-        )
-
-    @staticmethod
-    def _failed_without_running(
-        job_id: str, code: JobErrorCode, message: str
-    ) -> JobResult:
-        now = datetime.now(UTC)
-        return JobResult(
-            job_id=job_id,
-            status=JobStatus.ERROR,
-            error=JobError(code=code, message=message),
-            started_at=now,
-            finished_at=now,
-            duration_ms=0,
-        )
+    def _delete_image(self, job: Job) -> None:
+        try:
+            self._volume.delete_image(job)
+        except OSError:
+            # Not worth failing the job: the backend's fallback cleanup removes the
+            # folder of a job a while after its deadline.
+            logger.exception("Image could not be deleted", extra={"job_id": job.job_id})

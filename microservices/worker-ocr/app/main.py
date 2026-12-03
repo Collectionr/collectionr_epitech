@@ -11,8 +11,9 @@ from app.core.json_logging import configure_logging
 from app.core.redis_client import create_redis_client
 from app.inference.factory import create_engine
 from app.jobs.consumer import JobConsumer
+from app.jobs.events import EventPublisher
 from app.jobs.queue import JobQueue
-from app.jobs.store import JobStore
+from app.jobs.volume import SharedVolume
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +64,21 @@ def main() -> int:
         logger.critical("REDIS_URL cannot be parsed")
         return EXIT_INVALID_CONFIGURATION
     consumer = JobConsumer(
-        queue=JobQueue(client),
-        store=JobStore(client, ttl=settings.ocr_result_ttl),
+        queue=JobQueue(
+            client,
+            stream=settings.ocr_jobs_stream,
+            group=settings.ocr_consumer_group,
+            consumer=settings.ocr_consumer_name,
+        ),
+        events=EventPublisher(
+            client,
+            stream=settings.ocr_events_stream,
+            max_length=settings.ocr_events_max_length,
+        ),
+        volume=SharedVolume(settings.ocr_shared_dir),
         engine=engine,
         block_timeout=settings.ocr_queue_block_timeout,
-        max_attempts=settings.ocr_job_max_attempts,
+        claim_min_idle=settings.ocr_claim_min_idle,
     )
     install_signal_handlers(consumer)
     try:
