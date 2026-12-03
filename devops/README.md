@@ -111,6 +111,37 @@ kubectl apply -f devops/k3s/backend.yaml
   `deploy.sh` l'applique automatiquement. Les mots de passe restent dans les Secrets.
 - Le Pod tourne en utilisateur non-root (`runAsUser: 1000`) avec `fsGroup: 1000`, pour garder le droit d'écrire dans le volume partagé OCR sur tout type de stockage.
 
+### Purge RGPD quotidienne des comptes (`purge-comptes`)
+
+Un **CronJob** anonymise chaque jour, à **02:30 UTC**, les comptes dont la date de purge est passée (suppression demandée
+il y a 30 jours, RGPD Art. 17 · S04 §7). Il lance la commande du Backend `npm run purge:accounts`, avec **la même image et
+la même configuration que l'API** (`devops/k3s/purge-comptes.yaml`). `deploy.sh` l'applique dans les deux profils.
+
+- Prérequis : une image Backend qui contient la commande (construite **après le 27/11/2026**), et les migrations à jour (voir
+  « Migrations Prisma »).
+- Si tu modifies l'environnement de `backend.yaml` (nouvelle variable, nouveau Secret), **reporte-le dans `purge-comptes.yaml`**.
+- Poste éteint à 02:30 : la purge part au prochain démarrage de K3s (jusqu'à 23 h plus tard).
+
+Lancer la purge à la main :
+```bash
+kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
+```
+✅ `job.batch/purge-comptes-manuel created`
+
+Lire le résultat :
+```bash
+kubectl get jobs --namespace development --selector app.kubernetes.io/name=purge-comptes
+stern --namespace development purge-comptes --since 1h --no-follow
+```
+✅ Le Job affiche `Complete`, et les logs contiennent `Account purge finished: anonymized=… failed=0`.
+❌ `Failed` : au moins un compte n'a pas pu être anonymisé, ou la purge n'a pas pu démarrer (base injoignable…). Le compte
+reste à purger et sera repris au passage suivant. Lire les logs pour la cause.
+
+Avant de relancer à la main, supprimer le Job précédent (le nom doit être libre) :
+```bash
+kubectl delete job purge-comptes-manuel --namespace development
+```
+
 ---
 ## Lancer les services (`deploy.sh`)
 

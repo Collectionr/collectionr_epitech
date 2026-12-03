@@ -3,7 +3,8 @@
 # deploy.sh — Lance les services CollectionR dans le cluster K3s local
 # =============================================================================
 #
-# Profil --light (Alpha) : PostgreSQL + Redis OCR + Redis TCG + Backend.
+# Profil --light (Alpha) : PostgreSQL + Redis OCR + Redis TCG + Backend
+#                          + purge RGPD quotidienne des comptes (CronJob).
 # Profil complet         : idem + Frontend (si frontend.yaml existe).
 # Les Workers (OCR, TCG) seront ajoutés en Beta.
 #
@@ -46,6 +47,7 @@ LIGHT_MANIFESTS=(
   "redis-tcg.yaml"
   "backend-config.yaml"
   "backend.yaml"
+  "purge-comptes.yaml"
 )
 
 # Manifests ajoutés en profil complet
