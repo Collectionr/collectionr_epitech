@@ -9,6 +9,8 @@ export const CATALOG_SEARCH = {
   maxLength: 100,
   /** Résultats demandés (valeur par défaut du back, 50 au plus) */
   limit: 20,
+  /** Langue du tri alphabétique : nom français, anglais quand la carte n'en a pas */
+  language: 'fr',
   /** Attente après la dernière frappe avant de chercher, en millisecondes */
   debounceMs: 200,
 } as const;

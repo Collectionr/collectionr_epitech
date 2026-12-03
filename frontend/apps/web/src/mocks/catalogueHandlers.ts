@@ -95,18 +95,26 @@ function relevanceOf(catalogueCard: MockCatalogueCard, term: string): number {
   return names.some((name) => name.includes(lowerTerm)) ? 4 : 5;
 }
 
+/** Langues du catalogue : `language` choisit le nom affiché (`name`) et l'ordre alphabétique. */
+type CatalogueLanguage = 'en' | 'fr';
+
+/** Nom de la carte dans la langue demandée : le français, ou l'anglais quand il manque. */
+function nameIn({ card }: MockCatalogueCard, language: CatalogueLanguage): string {
+  return language === 'fr' ? (card.nameFr ?? card.nameEn) : card.nameEn;
+}
+
 /**
  * Carte au format de la réponse du back (`CardSearchResponseDto`, PR #123) : à plat, set imbriqué,
- * nom dans la langue par défaut (anglais), catégorie et rareté en codes anglais comme dans
- * `CardViewDto`, sans impressions.
+ * nom dans la langue demandée, catégorie et rareté en codes anglais comme dans `CardViewDto`, sans
+ * impressions.
  */
-function toSearchResponse(catalogueCard: MockCatalogueCard) {
+function toSearchResponse(catalogueCard: MockCatalogueCard, language: CatalogueLanguage) {
   const { card, set } = catalogueCard;
   return {
     id: card.id,
     tcgdexId: tcgdexIdOf(catalogueCard),
     number: card.number,
-    name: card.nameEn,
+    name: nameIn(catalogueCard, language),
     nameEn: card.nameEn,
     nameFr: card.nameFr,
     category: card.category,
@@ -120,8 +128,9 @@ function toSearchResponse(catalogueCard: MockCatalogueCard) {
 /**
  * Handler simulé de la recherche dans le catalogue, au contrat de la PR #123 (COLLR-459, pas encore
  * fusionnée) : terme général `q` cherché sans tenir compte de la casse mais des accents, cartes
- * classées par pertinence puis, à pertinence égale, par nom anglais et identifiant TCGdex (avant la
- * limite, comme le back), carte à plat avec son set.
+ * classées par pertinence puis, à pertinence égale, par nom dans la langue demandée (`language`,
+ * anglais par défaut ; en français, l'anglais quand la carte n'a pas de nom français) et identifiant
+ * TCGdex (avant la limite, comme le back), carte à plat avec son set.
  * @param baseUrl - URL de base de l'API (`/api/v1`, ou URL absolue)
  */
 export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
@@ -132,6 +141,8 @@ export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
       const query = new URL(request.url).searchParams;
       const term = (query.get('q') ?? '').trim().normalize('NFC');
       const limit = Number(query.get('limit') ?? CATALOG_SEARCH.limit);
+      // Le back n'accepte que en (défaut) et fr ; le front envoie toujours fr.
+      const language: CatalogueLanguage = query.get('language') === 'fr' ? 'fr' : 'en';
 
       if (term === '') {
         return apiError(request, 400, MESSAGES.missing);
@@ -151,11 +162,14 @@ export function createCatalogueHandlers(baseUrl: string): HttpHandler[] {
         .sort(
           (first, second) =>
             first.relevance - second.relevance ||
-            first.catalogueCard.card.nameEn.localeCompare(second.catalogueCard.card.nameEn, 'en') ||
+            nameIn(first.catalogueCard, language).localeCompare(
+              nameIn(second.catalogueCard, language),
+              'en',
+            ) ||
             tcgdexIdOf(first.catalogueCard).localeCompare(tcgdexIdOf(second.catalogueCard), 'en'),
         )
         .slice(0, limit)
-        .map(({ catalogueCard }) => toSearchResponse(catalogueCard));
+        .map(({ catalogueCard }) => toSearchResponse(catalogueCard, language));
       return HttpResponse.json(found);
     }),
   ];

@@ -32,12 +32,29 @@ async function namesFound(term: string): Promise<string[]> {
   return cards.map(({ card }) => card.nameEn);
 }
 
+async function frenchNamesFound(term: string): Promise<Array<string | null>> {
+  const cards = await service.search(term);
+  return cards.map(({ card }) => card.nameFr);
+}
+
 describe('handler simulé de la recherche dans le catalogue', () => {
   it('place le nom français égal au terme avant les noms qui commencent par lui', async () => {
-    await expect(namesFound('dracaufeu')).resolves.toEqual([
-      'Charizard',
-      'Charizard ex',
-      'Charizard VMAX',
+    const [first, ...others] = await namesFound('dracaufeu');
+
+    expect(first).toBe('Charizard');
+    // « Dracaufeu-ex » et « Dracaufeu VMAX » ne diffèrent que par la ponctuation : leur ordre dépend
+    // de la collation de la base, que le simulateur ne reproduit pas.
+    expect(others).toHaveLength(2);
+    expect(others).toEqual(expect.arrayContaining(['Charizard ex', 'Charizard VMAX']));
+  });
+
+  it('trie par nom français à pertinence égale', async () => {
+    await expect(frenchNamesFound('base')).resolves.toEqual([
+      'Dracaufeu',
+      'Florizarre',
+      'Mewtwo',
+      'Pikachu',
+      'Tortank',
     ]);
   });
 
@@ -89,13 +106,13 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     expect(furret?.card).toMatchObject({ rarity: 'Uncommon', category: 'Pokemon' });
   });
 
-  it('renvoie la carte à plat, avec son set imbriqué', async () => {
-    const body = await client.request(`${CATALOG_SEARCH_PATH}?q=fouinar&limit=20`);
+  it('renvoie la carte à plat, avec son set imbriqué et son nom dans la langue demandée', async () => {
+    const body = await client.request(`${CATALOG_SEARCH_PATH}?q=fouinar&limit=20&language=fr`);
 
     expect(body).toEqual([
       expect.objectContaining({
         tcgdexId: 'swsh3-136',
-        name: 'Furret',
+        name: 'Fouinar',
         nameFr: 'Fouinar',
         category: 'Pokemon',
         rarity: 'Uncommon',
@@ -103,6 +120,18 @@ describe('handler simulé de la recherche dans le catalogue', () => {
       }),
     ]);
     expect(Array.isArray(body) ? body[0] : undefined).not.toHaveProperty('card');
+  });
+
+  it('trie et nomme en anglais quand la langue n’est pas précisée', async () => {
+    const body = await client.request(`${CATALOG_SEARCH_PATH}?q=base&limit=20`);
+
+    expect(Array.isArray(body) ? body.map((card: { name: string }) => card.name) : body).toEqual([
+      'Blastoise',
+      'Charizard',
+      'Mewtwo',
+      'Pikachu',
+      'Venusaur',
+    ]);
   });
 
   it.each([

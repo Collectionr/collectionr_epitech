@@ -20,13 +20,14 @@ function serviceReturning(body: unknown) {
 }
 
 describe('catalogService.search', () => {
-  it('cherche le terme encodé sur /cards/search, 20 résultats au plus', async () => {
+  it('cherche le terme encodé sur /cards/search, 20 résultats au plus, triés en français', async () => {
     const { client, service } = serviceReturning([searchResponseItem(EXPECTED)]);
 
     await expect(service.search('Dracaufeu & co')).resolves.toEqual([EXPECTED]);
-    expect(client.request).toHaveBeenCalledWith('/cards/search?q=Dracaufeu%20%26%20co&limit=20', {
-      signal: undefined,
-    });
+    expect(client.request).toHaveBeenCalledWith(
+      '/cards/search?q=Dracaufeu%20%26%20co&limit=20&language=fr',
+      { signal: undefined },
+    );
   });
 
   it('lit la carte à plat et son set, sans garder les champs que le front n’utilise pas', async () => {
