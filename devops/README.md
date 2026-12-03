@@ -2,6 +2,8 @@
 
 Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installation, manifests Kubernetes, conventions techniques.
 
+> 🆕 **Nouveau dans le projet ?** Commence par le guide [ONBOARDING.md](./ONBOARDING.md) : installation, routine quotidienne, erreurs fréquentes.
+
 ---
 
 ## Sommaire
@@ -10,11 +12,16 @@ Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installati
 2. [Secrets à créer avant de déployer](#secrets-à-créer-avant-de-déployer)
 3. [Backend](#backend-backend)
 4. [Lancer les services](#lancer-les-services-deploysh)
+   - [Mode code (devs Front + Back)](#mode-code-devs-front--back)
 5. [Migrations Prisma](#migrations-prisma)
 6. [Frontend](#frontend)
 7. [Microservice TCG](#microservice-tcg-tcg)
 8. [Volume partagé OCR](#volume-partagé-ocr-shared-volume-ocr)
 9. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
+10. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
+11. [Sécurité CI/CD — Gitleaks et Fail-Fast](#sécurité-cicd--gitleaks-et-fail-fast)
+12. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
+13. [CI / CD](#ci--cd)
 
 ---
 
@@ -38,6 +45,12 @@ Les Secrets ne sont jamais versionnés. Chaque membre les crée une fois sur son
 Les mots de passe sont générés automatiquement : personne n'a besoin de les choisir ni de les noter.
 
 ### Créer les Secrets
+
+Sur un cluster neuf, crée d'abord le namespace (sinon : `namespaces "development" not found`) :
+
+```bash
+kubectl apply -f devops/k3s/namespace.yaml
+```
 
 ```bash
 # PostgreSQL
@@ -93,7 +106,42 @@ kubectl apply -f devops/k3s/backend.yaml
 - Test : `curl -H "Host: api.collectionr.localhost" http://localhost/health`
 - ⚠️ `NODE_ENV=production` dans le conteneur : sinon le Backend cherche `pino-pretty` (dépendance de dev absente de l'image) et plante. Le niveau de logs reste réglé par `LOG_LEVEL`.
 - Tag `:dev` (pas `:latest`), pour que K3s utilise l'image locale au lieu de la chercher sur Internet.
+- **Réglages non secrets** (niveau de logs, CORS, limites…) : ConfigMap `backend-config`, dans `devops/k3s/backend-config.yaml`.
+  Pour en changer un : modifier le fichier, `kubectl apply -f devops/k3s/backend-config.yaml`, puis
+  `kubectl rollout restart deployment/backend --namespace development` (un Pod ne relit pas son ConfigMap tout seul).
+  `deploy.sh` l'applique automatiquement. Les mots de passe restent dans les Secrets.
 - Le Pod tourne en utilisateur non-root (`runAsUser: 1000`) avec `fsGroup: 1000`, pour garder le droit d'écrire dans le volume partagé OCR sur tout type de stockage.
+
+### Purge RGPD quotidienne des comptes (`purge-comptes`)
+
+Un **CronJob** anonymise chaque jour, à **02:30 UTC**, les comptes dont la date de purge est passée (suppression demandée
+il y a 30 jours, RGPD Art. 17 · S04 §7). Il lance la commande du Backend `npm run purge:accounts`, avec **la même image et
+la même configuration que l'API** (`devops/k3s/purge-comptes.yaml`). `deploy.sh` l'applique dans les deux profils.
+
+- Prérequis : une image Backend qui contient la commande (construite **après le 27/11/2026**), et les migrations à jour (voir
+  « Migrations Prisma »).
+- Si tu modifies l'environnement de `backend.yaml` (nouvelle variable, nouveau Secret), **reporte-le dans `purge-comptes.yaml`**.
+- Poste éteint à 02:30 : la purge part au prochain démarrage de K3s (jusqu'à 23 h plus tard).
+
+Lancer la purge à la main :
+```bash
+kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
+```
+✅ `job.batch/purge-comptes-manuel created`
+
+Lire le résultat :
+```bash
+kubectl get jobs --namespace development --selector app.kubernetes.io/name=purge-comptes
+stern --namespace development purge-comptes --since 1h --no-follow
+```
+✅ Le Job affiche `Complete`, et les logs contiennent `Account purge finished: anonymized=… failed=0`.
+❌ `Failed` : au moins un compte n'a pas pu être anonymisé, ou la purge n'a pas pu démarrer (base injoignable…). Le compte
+reste à purger et sera repris au passage suivant. Lire les logs pour la cause.
+
+Avant de relancer à la main, supprimer le Job précédent (le nom doit être libre) :
+```bash
+kubectl delete job purge-comptes-manuel --namespace development
+```
 
 ---
 ## Lancer les services (`deploy.sh`)
@@ -102,7 +150,7 @@ Depuis n'importe quel dossier du repo, après avoir créé les Secrets et import
 
 ```bash
 ./devops/scripts/deploy.sh --light   # PostgreSQL + Redis OCR + Redis TCG + Backend (postes 8 Go)
-./devops/scripts/deploy.sh           # profil complet (+ Frontend)
+./devops/scripts/deploy.sh           # profil complet (+ Frontend + Microservice TCG)
 ./devops/scripts/deploy.sh --status  # affiche le mode actuel, sans rien relancer
 ./devops/scripts/deploy.sh --help    # aide
 ```
@@ -123,6 +171,15 @@ curl -H "Host: api.collectionr.localhost" http://localhost/health
 ```
 
 > Les Workers (OCR, TCG) seront ajoutés au profil en Beta.
+
+### Mode code (devs Front + Back)
+
+Pour coder avec rechargement automatique, Front et Back tournent avec `npm` sur ta machine.
+PostgreSQL et Redis restent dans le cluster, joignables par 2 tunnels :
+
+    ./devops/scripts/dev.sh
+
+Détails pas à pas : [ONBOARDING.md — Mode code](./ONBOARDING.md#6-mode-code-devs-front--back).
 
 ---
 ## Migrations Prisma
@@ -181,10 +238,37 @@ docker save collectionr-frontend:dev | sudo k3s ctr images import -
 
 ## Microservice TCG (`tcg`)
 
-Pas encore déployé : aucun `devops/k3s/tcg.yaml` pour l'instant. À prévoir dans ce manifest :
+Image construite en local, depuis la racine du repo :
 
-- ⚠️ `APP_ENV=dev` sur le namespace `development` : l'image démarre avec `APP_ENV=staging` par défaut, ce qui désactive `/docs` et `/openapi.json` (même logique que `NODE_ENV=production` pour le Backend).
-- Port `8000`, `/health` hors de tout préfixe (même contrat que le Backend). Image et variables : voir `microservices/tcg/README.md`.
+```bash
+docker build -t collectionr-tcg:dev microservices/tcg/
+docker save collectionr-tcg:dev | sudo k3s ctr images import -
+./devops/scripts/deploy.sh          # le profil complet inclut le Microservice TCG
+```
+
+> ⚠️ macOS (Rancher Desktop / OrbStack) : pas d'import, comme pour le Backend.
+
+- **Service interne** : appelé par le Backend, jamais exposé aux clients, donc **pas d'Ingress**.
+  Adresse dans le cluster : `http://tcg.development.svc.cluster.local:8000`.
+- **Profil complet seulement, et optionnel** pour l'instant : si l'image `collectionr-tcg:dev` est absente, `deploy.sh` le
+  saute avec un avertissement au lieu d'échouer. Il deviendra obligatoire, et passera dans `--light`, quand le Backend l'appellera.
+- Même base PostgreSQL que le Backend (Secret `postgresql-credentials`). Il ne crée ni ne migre aucune table.
+- ⚠️ `APP_ENV=dev` dans le ConfigMap `tcg-config` : l'image démarre en `staging` par défaut, ce qui désactive `/docs` et `/openapi.json`.
+- Port `8000`, utilisateur non-root (uid `10001`). `/health` est hors préfixe : `200` si PostgreSQL répond, `503` sinon.
+- Probes : `readiness` sur `/health` (plus de trafic si PostgreSQL est en panne), `liveness` sur le port (pas de
+  redémarrage en boucle pendant une panne de PostgreSQL).
+- Redis TCG n'est pas encore utilisé par le code : `REDIS_URL` sera ajouté quand le microservice le branchera.
+- Détails du service (variables, logs) : [`microservices/tcg/README.md`](../microservices/tcg/README.md).
+
+Tester, **terminal 1** (tunnel à laisser ouvert) :
+```bash
+kubectl port-forward -n development svc/tcg 8000:8000
+```
+**Terminal 2** :
+```bash
+curl -i http://localhost:8000/health
+```
+✅ `HTTP/1.1 200 OK` et `"status":"ok"`. Documentation de l'API : `http://localhost:8000/docs` dans le navigateur.
 
 ---
 
@@ -237,7 +321,7 @@ Toutes les ressources Kubernetes du projet appliquent la convention standard
 
 | Label | Valeur | Usage |
 |---|---|---|
-| `app.kubernetes.io/name` | `collectionr` | Nom du projet |
+| `app.kubernetes.io/name` | Nom du composant : `backend`, `postgresql`, `redis-ocr`… (`collectionr` pour le namespace) | Identifie un composant précis (Stern, NetworkPolicies) |
 | `app.kubernetes.io/part-of` | `collectionr` | Regroupement logique |
 | `app.kubernetes.io/managed-by` | `kubectl` | Outil de déploiement utilisé |
 | `app.kubernetes.io/component` | *(variable selon la ressource)* | Type de ressource — ex: `database` pour PostgreSQL, `backend` pour l'API. Non appliqué au namespace lui-même. |
@@ -254,3 +338,206 @@ metadata:
     app.kubernetes.io/component: api
     app.kubernetes.io/managed-by: kubectl
 ```
+
+---
+
+## Debug : suivre les logs avec Stern
+
+Stern affiche en direct les logs de **plusieurs Pods à la fois**, et **suit automatiquement les Pods recréés**
+(redémarrage, nouvelle image), ce que `kubectl logs` ne fait pas. C'est l'outil léger retenu pour le poste local :
+pas de Prometheus/Grafana/Loki en développement (`docs/devops/D04-observabilité-slo.md`).
+
+### Installer
+
+**Linux / Windows (WSL2)** : version écrite en toutes lettres (une variable vide donnerait un `404` au téléchargement) :
+```bash
+cd /tmp
+curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/stern_1.35.0_linux_amd64.tar.gz
+curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/checksums.txt
+grep stern_1.35.0_linux_amd64.tar.gz checksums.txt | sha256sum -c -
+tar -xzf stern_1.35.0_linux_amd64.tar.gz stern
+sudo install -m 755 stern /usr/local/bin/stern
+rm stern stern_1.35.0_linux_amd64.tar.gz checksums.txt
+cd ~/collectionr
+stern --version
+```
+✅ `stern_1.35.0_linux_amd64.tar.gz: OK` (empreinte vérifiée), puis `version: 1.35.0`.
+Processeur ARM (`uname -m` affiche `aarch64`) : remplace `amd64` par `arm64` dans les 3 noms de fichier.
+
+**macOS** : `brew install stern`.
+
+### Commandes types
+
+> ⚠️ **Stern occupe son terminal** jusqu'à `Ctrl+C` : tape tes autres commandes (`curl`, `kubectl`…) dans un **2e terminal**.
+> Vérifie d'abord le cluster : `kubectl config current-context` → Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
+
+| Je veux… | Commande |
+|---|---|
+| Suivre le Backend en direct | `stern --namespace development backend` |
+| Suivre tous les Pods du projet | `stern --namespace development --selector app.kubernetes.io/part-of=collectionr` |
+| Revoir les 10 dernières minutes, sans suivre | `stern --namespace development backend --since 10m --no-follow` |
+| Cibler un composant par son label | `stern --namespace development --selector app.kubernetes.io/name=postgresql` |
+
+`backend` est une **recherche dans le nom des Pods** : inutile de taper le nom complet (`backend-xxxxx`), et la complétion Tab n'est pas fiable ici.
+
+Démonstration : dans le terminal 1, `stern --namespace development backend` ; dans le terminal 2,
+`kubectl rollout restart deployment/backend --namespace development`. Le terminal 1 affiche `+ backend-<nouveau-nom>`, puis les logs de démarrage du nouveau Pod.
+
+### Lire la sortie
+
+| Ligne | Signification |
+|---|---|
+| `+ postgresql-0 › postgresql` | Stern **commence** à suivre ce Pod (puis son conteneur) |
+| `postgresql-0 postgresql <message>` | Une ligne de log : Pod, conteneur, puis message (une couleur par Pod) |
+| `- postgresql-0 › postgresql` | Stern **arrête** de suivre ce Pod (Pod supprimé, ou fin d'un `--no-follow`) |
+
+Les lignes de plusieurs Pods s'entremêlent : c'est normal, Stern les lit en parallèle. Chaque logiciel garde **son propre format** :
+Redis (`… * Ready to accept connections`), PostgreSQL (`… UTC [1] LOG: …`), nginx pour le Frontend (`… [notice] …`) ;
+seul le Backend écrit en **JSON** (`{"level":"info","service":"backend",…}`).
+
+> **Pour tester, utilise une route `/api/v1/...`** (ex. `curl -s -H "Host: api.collectionr.localhost" http://localhost/api/v1/nope`) :
+> chaque requête y produit une ligne JSON. `/health` n'est **volontairement pas journalisé** (il est hors de `/api/v1`) :
+> les sondes de K3s l'appellent toutes les quelques secondes et noieraient les logs.
+
+---
+
+## Sécurité CI/CD — Gitleaks et Fail-Fast
+    
+Afin de garantir qu'aucun secret ne puisse être mergé dans le dépôt (GitHub public temporaire pour l'Alpha), la sécurité repose sur deux niveaux :
+1. **Workflow global `security-ci.yaml`** : exécuté sur **toutes les Pull Requests** sans restriction de chemin (couvre `devops/`, `docs/` et la racine).
+2. **Workflows applicatifs** (`backend-ci.yaml`, `frontend-ci.yaml`, `worker-ocr-ci.yaml`, `worker-tcg-ci.yaml`) : exécutent Gitleaks en premier job
+(`fetch-depth: 0`) et déclarent une dépendance `needs: [gitleaks]` sur les jobs suivants.
+
+### Principe Fail-Fast
+
+Tous les jobs de lint, build et tests déclarent formellement une dépendance :
+```yaml
+needs: [gitleaks]
+```
+En cas de détection d'un secret dans les commits de la Pull Request :
+1. Le job `gitleaks` échoue immédiatement (`exit code: 1`).
+2. GitHub Actions annule/ignore (`SKIPPED`) les jobs applicatifs dépendants.
+3. Aucune ressource de calcul n'est gaspillée (pas de lint, pas de build, pas de tests).
+
+---
+
+## Accès nominatifs (cluster partagé)
+
+Chaque membre a **son propre badge** pour se connecter à un cluster **partagé** (Staging) : on sait qui fait quoi, et chacun
+n'a que les droits utiles (C01 §4.1, S06 §3.3). **Inutile sur ton K3s local** : tu y es déjà administrateur.
+
+Le badge est un certificat **gratuit**, signé par le cluster lui-même. Il contient ton prénom et ton groupe :
+
+| Groupe | Pour qui | Droits (`devops/k3s/rbac-equipe.yaml`) |
+|---|---|---|
+| `dev` | Back, Front, IA | Lecture seule dans `development` : Pods, logs, tunnels. **Pas** les Secrets, aucune modification, pas d'`exec` |
+| `devops` | Cloud / DevOps, et le chef de projet (admin de secours) | Tous les droits |
+
+On ne modifie **jamais** l'application à la main dans le cluster : les changements passent par une PR et la CI/CD.
+Le badge sert à **observer** (dev) ou à **intervenir sur un incident** (devops).
+
+### Obtenir son badge
+
+Tout passe par **un ticket Jira `[BADGE]`**, du début à la fin : voir [docs/conventions/demandes-devops.md](../docs/conventions/demandes-devops.md)
+(champs du ticket, déroulement). Ta **clé privée ne quitte jamais ton poste** : seuls des fichiers publics passent par le ticket.
+
+| Étape | Qui | Quoi |
+|---|---|---|
+| 1 | Toi | Ouvrir le ticket `[BADGE] Accès Staging — lea` |
+| 2 | Toi | Créer ta demande de badge et la joindre au ticket |
+| 3 | DevOps | Vérifier, signer, joindre ton badge au ticket |
+| 4 | Toi | Installer ton badge et confirmer dans le ticket |
+| 5 | DevOps | Clôturer le ticket |
+
+> Sous Windows (WSL2), le navigateur télécharge dans `/mnt/c/Users/ton-nom-windows/Downloads` : remplace `~/Downloads` par ce chemin.
+
+**1. Toi : ouvrir le ticket** `[BADGE] Accès Staging — lea`, selon la convention.
+
+**2. Toi : créer ta demande** (prénom en minuscules ; groupe `dev` ou `devops`) :
+```bash
+./devops/scripts/creer-acces-nominatif.sh demande lea dev
+```
+✅ `[OK] Demande créée : ~/.kube/collectionr/lea.csr`
+
+Joins `lea.csr` au ticket (fichier public, sans secret). **Ne joins jamais `lea.key`.**
+
+**3. DevOps : vérifier, puis signer.** Avant de signer, vérifier dans le ticket :
+
+1. **L'auteur du ticket est bien la personne** du prénom demandé (son compte Jira prouve son identité).
+2. **Le groupe correspond à son équipe** : `dev` pour Back / Front / IA, `devops` pour Cloud / DevOps et l'admin de secours. Le script affiche
+   le groupe inscrit dans la demande : si ce n'est pas le bon, répondre `N` et demander une nouvelle demande dans le ticket.
+3. **Le contexte est le bon cluster** : le script refuse `k3d-…` et affiche le cluster actif.
+
+Télécharger `lea.csr` depuis le ticket, puis :
+```bash
+./devops/scripts/creer-acces-nominatif.sh signer ~/Downloads/lea.csr
+```
+✅ Affiche le prénom et le groupe, demande `o/N`, puis `[OK] Kubeconfig créé : …/lea.kubeconfig (valable 90 jours)`.
+Joindre `lea.kubeconfig` au ticket (sans clé, donc sans secret). Le ticket reste ouvert.
+
+**4. Toi : installer et confirmer.** Télécharge `lea.kubeconfig` depuis le ticket, puis :
+```bash
+./devops/scripts/creer-acces-nominatif.sh installer ~/Downloads/lea.kubeconfig
+```
+✅ `[OK] Accès installé : ~/.kube/collectionr/lea.kubeconfig`
+
+Teste-le avec `kubectl auth whoami` (voir ci-dessous), puis écris dans le ticket : « Badge installé, whoami OK ».
+Ton badge est rangé à part : `~/.kube/config` (tes contextes `collectionr`, `k3d-…`) n'est **jamais** modifié.
+
+**5. DevOps : clôturer** le ticket une fois la confirmation reçue.
+Les tickets `[BADGE]` clôturés forment **le registre des accès donnés**.
+
+### Utiliser et vérifier son badge
+
+Le badge ne sert que si tu l'appelles avec `KUBECONFIG=…` devant la commande :
+```bash
+KUBECONFIG=~/.kube/collectionr/lea.kubeconfig kubectl auth whoami
+```
+✅ `Username: lea` · `Groups: [collectionr:dev system:authenticated]`
+
+Vérifier ses droits (groupe `dev`) :
+```bash
+KUBECONFIG=~/.kube/collectionr/lea.kubeconfig kubectl auth can-i get pods --subresource=log
+KUBECONFIG=~/.kube/collectionr/lea.kubeconfig kubectl auth can-i get secrets
+```
+✅ `yes` puis `no`.
+
+> ⚠️ Pour les logs, tunnels et `exec`, utilise `--subresource=…` : `kubectl auth can-i create pods/portforward` teste en
+> réalité « créer un Pod **nommé** portforward », et répond donc `no` à tort.
+
+### Durée de vie et départ d'un membre
+
+- Le badge est **valable 90 jours**. Pour le renouveler : supprimer `~/.kube/collectionr/lea.*`, puis ouvrir un nouveau ticket `[BADGE]`.
+- Kubernetes **ne sait pas révoquer** un badge : à son départ, celui d'un membre **expire tout seul** au bout de 90 jours au plus.
+- **Admin de secours** : le chef de projet a aussi un badge `devops`, à n'utiliser que si l'équipe DevOps n'est pas
+  disponible (incident, absence, fin de projet). Il peut ainsi signer les nouveaux badges et renouveler le sien : l'accès
+  au cluster ne dépend jamais des seuls membres de l'équipe DevOps.
+
+### Erreurs fréquentes
+
+| Message | Cause | Solution |
+|---|---|---|
+| `The connection to the server localhost:8080 was refused` | Le fichier indiqué dans `KUBECONFIG=…` n'existe pas (étape 3 oubliée, ou chemin faux) | Lancer `installer`, puis vérifier le chemin : `ls ~/.kube/collectionr/` |
+| `error: You must be logged in to the server (Unauthorized)` | Badge expiré (plus de 90 jours) | Renouveler (voir ci-dessus) |
+| `Error from server (Forbidden): … User "lea" cannot …` | Action non autorisée pour ton groupe : **normal** pour les Secrets en `dev` | Si l'accès est nécessaire, en parler au DevOps |
+| `La clé … existe déjà` | Une demande a déjà été faite sur ce poste | Utiliser l'accès existant, ou supprimer `~/.kube/collectionr/lea.*` pour tout refaire |
+| `Le cluster actif est 'k3d-…'` (au `signer`) | Contexte KubeQuest actif | Basculer sur le cluster CollectionR, puis relancer |
+
+---
+
+## CI / CD
+
+Les pipelines GitHub Actions sont définis dans `.github/workflows/` et se déclenchent sur les **Pull Requests** vers `dev` et `main` (`opened`, `synchronize`, `reopened`, `ready_for_review`).
+
+| Workflow | Nom | Déclencheur (`paths`) | Jobs |
+|---|---|---|---|
+| `backend-ci.yaml` | Backend CI NestJs | `backend/**` | `gitleaks`, `backend`, `notify-failure` |
+| `frontend-ci.yaml` | Frontend CI React | `frontend/**` | `gitleaks`, `frontend`, `notify-failure` |
+| `worker-ocr-ci.yaml` | Worker OCR CI Python | `microservices/worker-ocr/**` | `gitleaks`, `worker-ocr`, `notify-failure` |
+| `worker-tcg-ci.yaml` | Worker TCG CI Python | `microservices/tcg/**` | `gitleaks`, `worker-tcg`, `notify-failure` |
+| `security-ci.yaml` | Security CI - Gitleaks | Tous les fichiers | `gitleaks`, `notify-failure` |
+
+Fonctionnement commun :
+- **Fail-fast sécurité (`gitleaks`)** : scan de secrets exécuté en premier avant les jobs applicatifs.
+- **Alerting (`notify-failure`)** : notification automatique en cas d'échec d'un pipeline.
+- **Formatage YAML** : indentation de **2 espaces**, sans tabulations ni espaces en fin de ligne, avec un saut de ligne final.

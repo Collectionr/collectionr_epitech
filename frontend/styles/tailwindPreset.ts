@@ -11,6 +11,7 @@ import {
   motion,
   opacity,
   radius,
+  sizing,
   spacing,
   typography,
 } from '../packages/shared/src/tokens';
@@ -54,6 +55,9 @@ export function createDesignPreset(platform: Platform): Partial<Config> {
       platform === 'web' ? `var(--duration-${name})` : `${value}ms`,
     ]),
   );
+  const sizes = Object.fromEntries(
+    Object.entries(sizing).map(([key, value]) => [key, `${value}px`]),
+  );
   return {
     theme: {
       colors: {
@@ -69,7 +73,11 @@ export function createDesignPreset(platform: Platform): Partial<Config> {
       borderRadius: Object.fromEntries(
         Object.entries(radius).map(([key, value]) => [key, `${value}px`]),
       ),
-      borderWidth: { DEFAULT: `${borders.thin}px`, 0: '0px' },
+      borderWidth: {
+        DEFAULT: `${borders.thin}px`,
+        0: '0px',
+        'nav-indicator': `${borders['nav-indicator']}px`,
+      },
       boxShadow: { none: 'none' },
       opacity: {
         0: '0',
@@ -93,10 +101,24 @@ export function createDesignPreset(platform: Platform): Partial<Config> {
         ...durations,
       },
       transitionTimingFunction: { DEFAULT: `cubic-bezier(${motion.easing.join(',')})` },
-      animation: { none: 'none' },
-      keyframes: {},
+      // Seule animation autorisée : le fondu d'apparition (Badge). Ni spinner, ni shimmer.
+      animation: {
+        none: 'none',
+        ...(platform === 'web'
+          ? {
+              'fade-in': `fade-in var(--duration-snap) cubic-bezier(${motion.easing.join(',')})`,
+            }
+          : {}),
+      },
+      keyframes: platform === 'web' ? { 'fade-in': { from: { opacity: '0' } } } : {},
       aspectRatio,
       extend: {
+        // Hauteurs, largeurs minimales et maximales (h-control, min-w-badge, max-w-form) :
+        // l'échelle d'espacement reste inchangée.
+        height: sizes,
+        minWidth: sizes,
+        maxWidth: sizes,
+        width: { sidebar: `${sizing.sidebar}px` },
         colors: {
           lisere: withOpacity(colors.archive, opacity.lisere),
           'lisere-hover': withOpacity(colors.archive, opacity['lisere-hover']),

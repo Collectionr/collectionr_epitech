@@ -22,7 +22,10 @@ La visibilité publique temporaire du code source impose une vigilance accrue à
    - Tout commit poussé est immédiatement public et indexé.
    - **Il est strictement interdit de commiter** des fichiers `.env`, des clés d'API tierces, des identifiants/mots de passe de base de données, des secrets JWT ou des certificats.
    - Vos fichiers d'environnement locaux (`.env`, `.env.local`) doivent impérativement rester listés dans le `.gitignore`.
-   - L'outil **Gitleaks** est exécuté en tête de pipeline CI sur `backend/**` et `frontend/**` pour bloquer toute Pull Request introduisant un secret. Il n'est pas intégré en pre-commit Husky local.
+   - L'outil **Gitleaks** est exécuté en tête de chaque pipeline CI (workflow global `security-ci.yaml` sur toutes les PRs, ainsi que `backend-ci.yaml`,
+    `frontend-ci.yaml`, `worker-ocr-ci.yaml`, `worker-tcg-ci.yaml`) pour bloquer immédiatement toute Pull Request introduisant un secret (principe
+    Fail-Fast, `needs: [gitleaks]`). Les étapes suivantes (lint, build, tests) ne sont pas exécutées si une fuite est détectée. Il n'est pas intégré en
+    pre-commit Husky local.
 2. **Gestion des variables sensibles en CI/CD** :
    - Tout secret requis pour les builds ou les tests doit être enregistré exclusivement dans les **GitHub Actions Secrets** (`Settings > Secrets and variables > Actions`). Ils ne doivent jamais apparaître en clair dans les manifests YAML ou les scripts.
 3. **Protection contre les Pull Requests externes** :
@@ -110,10 +113,10 @@ pas dans la CI.
 | Dossier modifié | CI | Commandes à lancer en local | Seuil de couverture |
 |---|---|---|---|
 | `backend/` | `backend-ci.yaml` | `npm run format:check` · `npm run lint` · `npm run build` · `npm run test:cov` · `npm run test:e2e` | 70 % (`jest.config.js`) |
-| `frontend/` | `frontend-ci.yaml` | `npm run format:check` · `npm run lint` · `npm run typecheck` · `npm test` · `npm run build` | 40 % (D03) — ⚠️ script `test:cov` à créer, les tests ne tournent pas encore en CI |
+| `frontend/` | `frontend-ci.yaml` | `npm run format:check` · `npm run lint` · `npm run typecheck` · `npm run test:cov` · `npm run build` | 40 % lignes et branches (`vitest.config.ts`, `apps/mobile/jest.config.js`) |
 | `microservices/tcg/` | `worker-tcg-ci.yaml` | `ruff check .` · `ruff format --check .` · `mypy` · `pytest --cov` | 50 % (`pyproject.toml`) |
 | `microservices/worker-ocr/` | `worker-ocr-ci.yaml` | `ruff check .` · `ruff format --check .` · `mypy` · `pytest --cov` | 50 % (`pyproject.toml`) |
-| `devops/`, `docs/` | Aucune CI pour l'instant | Depuis la racine : `for f in devops/scripts/*.sh; do bash -n "$f" || echo "ERREUR $f"; done` | — |
+| `devops/`, `docs/`, racine | `security-ci.yaml` (scan global) | Depuis la racine : `for f in devops/scripts/*.sh; do bash -n "$f" || echo "ERREUR $f"; done` | — |
 
 Les commandes se lancent depuis le dossier du domaine (sauf `devops/`). Détails : [`backend/README.md`](../backend/README.md),
 [`microservices/tcg/README.md`](../microservices/tcg/README.md),
@@ -404,9 +407,8 @@ npm test
 # Mode watch (Vitest)
 npm run test:watch
 
-# Tests avec couverture
-npx vitest run --coverage
-npm run test -w @collectionr/mobile -- --coverage
+# Tests avec couverture et seuil de 40 % (Vitest puis Jest mobile), comme en CI
+npm run test:cov
 
 # Un seul projet Vitest (ex. : shared)
 npx vitest run --project shared
@@ -417,6 +419,9 @@ npm run test -w @collectionr/mobile
 # Tests E2E web (Playwright)
 npm run test:e2e:web
 ```
+
+> ⚠️ **Pas encore disponible** : aucun test E2E ni configuration Playwright n'existe pour l'instant (le script `test:e2e:web`
+> renvoie `Missing script`). La CI Frontend ne lance donc que `test:cov` ; l'étape E2E y sera ajoutée avec les premiers tests.
 
 ---
 
