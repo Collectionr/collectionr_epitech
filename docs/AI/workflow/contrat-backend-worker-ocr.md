@@ -46,12 +46,12 @@ Le CDC est le seul document du Drive qui dise **où** le worker écrit son résu
 ## 1. Principes
 
 1. **Le backend génère le `job_id`**, dépose l'image dans le Shared Volume sous ce `job_id`, puis crée la tâche dans Redis OCR.
-2. **Le worker lit l'image, écrit son résultat en JSON dans le Shared Volume (`result.json`), publie le statut dans Redis, puis supprime l'image.** Redis ne porte que le **statut** (et l'erreur éventuelle), jamais le résultat.
+2. **Le worker lit l'image, écrit son résultat en JSON dans le Shared Volume (`result.json`), publie le statut dans Redis, puis supprime l'image.** Redis ne porte que le **statut** (et l'erreur éventuelle), jamais le résultat. Seule exception : après un échec réessayable (§6.2), le worker **garde** l'image, pour que le nouvel essai puisse la relire.
 3. **Le worker n'écrit pas en base** pour le scan unitaire : le backend lit le résultat, fait le matching catalogue et décide de ce qu'il enregistre.
 4. **Le message de job ne contient aucune donnée utilisateur** (pas de `user_id`) : le worker n'en a pas besoin. Le backend garde lui-même le lien `job_id` → utilisateur.
 5. **Tout document est du JSON UTF-8 en `snake_case`**, versionné par `schema_version`. Un lecteur **refuse** un document qui ne respecte pas le contrat (version inconnue, champ en trop, valeur invalide) plutôt que de l'interpréter.
 6. **Redis OCR est at-least-once** : un message peut être livré deux fois. Le worker et le backend sont **idempotents** sur le `job_id`.
-7. **Le volume ne contient que des fichiers temporaires** : l'image (supprimée par le worker) et `result.json` (supprimé par le backend après lecture).
+7. **Le volume ne contient que des fichiers temporaires** : l'image (supprimée par le worker sur `done` et sur une erreur non réessayable, par le backend sinon) et `result.json` (supprimé par le backend après lecture).
 
 ## 2. Vue d'ensemble
 
@@ -64,7 +64,7 @@ Backend                          Redis OCR                         Worker OCR
    │                                                                     │ 6. lit l'image, fait l'inférence
    │ ◀──────────────── Shared Volume ─── jobs/{job_id}/result.json ──────│ 7. écrit result.json (fichier temporaire, puis renommé)
    │                                  file des statuts ◀── « done/error »│ 8. publie « done » (ou « error »)
-   │                                                                     │ 9. supprime input.<ext>, acquitte le job
+   │                                                                     │ 9. supprime input.<ext> (sauf échec réessayable), acquitte le job
    │ 10. lit le statut ◀── file des statuts
    │ 11. lit result.json, le valide (job_id du dossier = job_id du fichier), supprime jobs/{job_id}/
    │ 12. rapproche du catalogue, notifie le client (SSE)
@@ -72,7 +72,7 @@ Backend                          Redis OCR                         Worker OCR
 
 L'ordre 7 → 8 est voulu : **l'événement `done` n'est publié qu'une fois `result.json` complet sur le volume** (écrit dans un fichier temporaire puis renommé). Quand le backend reçoit `done`, le fichier existe. L'ordre 8 → 9 aussi : l'utilisateur obtient son résultat sans attendre la suppression de l'image ; si le worker plante entre les deux, le nettoyage de secours du backend s'en charge (§7).
 
-Sur une erreur (`error`), il n'y a pas de `result.json` : le worker publie l'événement, supprime l'image et acquitte le job.
+Sur une erreur (`error`), il n'y a pas de `result.json` : le worker publie l'événement, supprime l'image et acquitte le job. **Si l'erreur est réessayable** (`MODEL_UNAVAILABLE`, `INFERENCE_FAILED`, §6.2), il publie l'événement et acquitte le job, mais **garde l'image** : le nouvel essai doit pouvoir la relire. C'est alors le backend qui supprime `jobs/{job_id}/` s'il ne rejoue pas le job.
 
 ## 3. Redis OCR
 
@@ -91,13 +91,15 @@ Chaque entrée contient un seul champ, `payload`, avec le message en JSON.
 
 **Ce qu'est un *consumer group*.** C'est le mécanisme de Redis Streams qui permet à plusieurs consommateurs d'une même file (ici, plusieurs pods Worker OCR) de se la partager : chaque job n'est remis qu'à un seul d'entre eux. Il ne s'agit pas d'un fichier ni d'un composant à déployer. Le nom des groupes est un détail d'implémentation, laissé à COLLR-420 et à l'équipe Data/IA.
 
+**Un job acquitté quitte la file.** Un Redis Stream garde une entrée même une fois acquittée : le worker supprime donc de `ocr:jobs` les jobs qu'il acquitte, sinon la file grossirait sans fin. Cela suppose qu'un seul consumer group lit cette file.
+
 ## 4. Shared Volume
 
 ```
 <OCR_SHARED_DIR>/                       (backend : /data/ocr, variable déjà posée dans devops/k3s/backend.yaml)
 └── jobs/
     └── {job_id}/
-        ├── input.<ext>                 ← écrit par le backend, supprimé par le worker
+        ├── input.<ext>                 ← écrit par le backend, supprimé par le worker (par le backend après un échec réessayable)
         ├── result.json.tmp             ← écriture en cours par le worker (jamais lu par le backend)
         └── result.json                 ← écrit par le worker (renommé), lu puis supprimé par le backend
 ```
@@ -215,7 +217,7 @@ pending ──▶ processing ──▶ done
    └─ (done | error | timeout, si le worker répond sans « processing »)
 ```
 
-`pending` (en file, rien reçu) et `timeout` (pas de réponse finale avant `expires_at`) sont décidés par le backend. **`done`, `error` et `timeout` sont définitifs.** Tout événement qui ne correspond pas à une transition valide (un `processing` livré deux fois, un `done` qui arrive après le `timeout`) est acquitté et ignoré, avec une ligne de journal.
+`pending` (en file, rien reçu) et `timeout` (pas de réponse finale avant `expires_at`) sont décidés par le backend. **`done`, `error` et `timeout` sont définitifs.** Une erreur réessayable (§6.2) que le backend rejoue **ne fait donc pas passer le scan en `error`** : il n'y passe que si le backend ne rejoue pas le job. Tout événement qui ne correspond pas à une transition valide (un `processing` livré deux fois, un `done` qui arrive après le `timeout`) est acquitté et ignoré, avec une ligne de journal.
 
 ### 6.2 Codes d'erreur
 
@@ -235,6 +237,8 @@ Le caractère *réessayable* est **fixé par le code**, pas annoncé par le work
 | `INVALID_RESULT` | backend | `done` reçu mais `result.json` absent, illisible, hors contrat ou d'un autre job. | non | « Réessaie plus tard » |
 
 Le backend **ne réessaie qu'un échec réessayable**, un nombre limité de fois, et **seulement si `expires_at` n'est pas passé**. Un `TIMEOUT` n'est jamais rejoué : le worker est probablement à l'arrêt et l'utilisateur a déjà attendu tout le délai.
+
+Après un échec réessayable, **le worker garde l'image** : le nouvel essai (même `job_id`, `attempt` incrémenté) relit le même fichier. Si le backend ne rejoue pas le job (essais épuisés ou `expires_at` passé), **c'est lui qui supprime `jobs/{job_id}/`**. Sur `done` et sur toute erreur non réessayable, l'image est supprimée par le worker.
 
 Un document invalide (`INVALID_EVENT`, `INVALID_RESULT`) est journalisé avec **les noms des champs fautifs, jamais leurs valeurs**, puis le job est marqué en erreur : un document mal formé n'est jamais interprété « au mieux ».
 
@@ -266,6 +270,7 @@ Pourquoi « nom **et** numéro » pour `high` : le nom seul correspond à une ca
 | Le worker plante pendant l'écriture du résultat | Seul `result.json.tmp` existe : le backend ne le lit jamais et ne reçoit pas `done`. Même cas que ci-dessus. |
 | Le même job est livré deux fois | Le worker suit le `job_id` : s'il a déjà un `result.json` valide, il republie `done` sans refaire l'inférence. Le backend ignore tout événement non conforme au §6.1. |
 | Le worker plante après `done`, avant de supprimer l'image | Le nettoyage de secours du backend supprime `jobs/{job_id}/` après un délai de grâce suivant `expires_at`. |
+| Une image gardée pour un réessai n'est jamais supprimée (backend arrêté avant de rejouer ou de nettoyer) | Même nettoyage de secours : il couvre aussi les images gardées après un échec réessayable. |
 | `done` reçu mais `result.json` absent ou invalide | Job en erreur `INVALID_RESULT` ; le dossier est supprimé. |
 | Backend arrêté pendant le traitement | Il reprend la lecture des statuts à son redémarrage, sans perte. Au-delà de `expires_at`, l'événement est ignoré (statut déjà `timeout`) et le nettoyage de secours supprime le dossier. |
 | Message illisible ou hors contrat | Acquitté, journalisé (champs seulement), job marqué `INVALID_EVENT` côté backend ; côté worker, `INVALID_JOB`. Jamais de boucle infinie sur un message empoisonné. |
@@ -282,7 +287,7 @@ Hors périmètre de ce contrat (tickets COLLR-420 et COLLR-623), mais le contrat
 
 - Le worker tourne dans un pod **sans accès réseau externe** (A02 §5, S06 §2.2). Le volume n'est monté que sur les pods du backend et des workers OCR (S06 §2.5).
 - Le worker **n'a besoin d'aucune donnée utilisateur** : le job n'en porte pas. Le traitement se limite à la reconnaissance et à l'identification de la carte (S04 §2.4, minimisation).
-- Les images sont **supprimées après traitement** (S04 §2.4 et §5, Document QA §17.1) : par le worker dans le flux normal, par le backend en secours après un délai court (S03 §8.2, S06 §2.5).
+- Les images sont **supprimées après traitement** (S04 §2.4 et §5, Document QA §17.1) : par le worker dans le flux normal, par le backend après un échec réessayable qu'il ne rejoue pas, et par le backend en secours après un délai court (S03 §8.2, S06 §2.5).
 - Les textes du résultat finissent dans les journaux et dans des requêtes au catalogue : le backend les contrôle (caractères de contrôle, invisibles, longueur excessive) avant d'en faire quoi que ce soit.
 - Le backend ne fait **jamais confiance** à un document du worker : même vérification stricte que pour une requête HTTP (CDC §4.5, modèle Zero Trust).
 
