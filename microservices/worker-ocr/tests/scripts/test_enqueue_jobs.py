@@ -7,6 +7,7 @@ from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.inference.stub_engine import StubEngine
+from app.jobs import consumer as consumer_module
 from app.jobs.contract import PAYLOAD_FIELD, SCHEMA_VERSION
 from app.jobs.models import Event, EventStatus, Job
 from app.jobs.queue import JobQueue
@@ -89,7 +90,7 @@ def test_jobs_are_pushed_followed_and_reported(
     assert output.count("INFERENCE_FAILED") == 1
     assert "expected outcome for every job: yes" in output
     assert "processed in FIFO order:        yes" in output
-    assert "images deleted by the worker:   yes" in output
+    assert "images kept only for a retry:   yes" in output
     # Like the backend once a result is read: nothing is left in the volume.
     assert job_folders(tmp_path) == []
 
@@ -153,7 +154,21 @@ def test_a_worker_that_keeps_the_images_is_reported(
     output = capsys.readouterr().out
     assert exit_code == enqueue_jobs.EXIT_UNEXPECTED_OUTCOME
     assert "expected outcome for every job: yes" in output
-    assert "images deleted by the worker:   NO" in output
+    assert "images kept only for a retry:   NO" in output
+
+
+def test_a_worker_that_deletes_an_image_needed_for_a_retry_is_reported(
+    script: Redis, monkeypatch: pytest.MonkeyPatch, capsys: Output
+) -> None:
+    # A worker that deletes the image whatever the failure.
+    monkeypatch.setattr(consumer_module, "RETRYABLE_ERROR_CODES", frozenset())
+
+    exit_code = enqueue_jobs.main(["--count", "1", "--failures", "1"])
+
+    output = capsys.readouterr().out
+    assert exit_code == enqueue_jobs.EXIT_UNEXPECTED_OUTCOME
+    assert "expected outcome for every job: yes" in output
+    assert "images kept only for a retry:   NO" in output
 
 
 def test_an_event_off_contract_is_ignored(script: Redis, capsys: Output) -> None:
