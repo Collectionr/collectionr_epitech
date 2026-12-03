@@ -1,120 +1,202 @@
 import pytest
 from redis import Redis
+from redis.exceptions import ResponseError
 
-from app.jobs.keys import PENDING_QUEUE_KEY, PROCESSING_QUEUE_KEY
+from app.jobs.contract import PAYLOAD_FIELD
 from app.jobs.models import Job
-from app.jobs.queue import JobQueue
-from app.jobs.replies import as_bytes, as_int, as_text
+from app.jobs.queue import RECOVERY_PAGE_SIZE, Delivery, JobQueue
+from tests.conftest import GROUP, JOBS_STREAM, build_job, entries_of
 
 TIMEOUT = 1
 
 
-def job(name: str) -> Job:
-    return Job(job_id=name, image_path=f"jobs/{name}/input.jpg")
+def build_queue(client: Redis, consumer: str = "worker-1") -> JobQueue:
+    queue = JobQueue(client, stream=JOBS_STREAM, group=GROUP, consumer=consumer)
+    queue.ensure_group()
+    return queue
 
 
-def claim_job(queue: JobQueue) -> Job:
-    message = queue.claim(TIMEOUT)
-    assert message is not None
-    return Job.model_validate_json(message)
+def claim(queue: JobQueue) -> Delivery:
+    delivery = queue.claim(TIMEOUT)
+    assert delivery is not None
+    return delivery
+
+
+def job_id_of(delivery: Delivery) -> str:
+    assert delivery.payload is not None
+    return Job.model_validate_json(delivery.payload).job_id
+
+
+def enqueue_jobs(queue: JobQueue, count: int) -> list[str]:
+    jobs = [build_job() for _ in range(count)]
+    for job in jobs:
+        queue.enqueue(job)
+    return [job.job_id for job in jobs]
 
 
 def test_jobs_are_claimed_first_in_first_out(redis_client: Redis) -> None:
-    queue = JobQueue(redis_client)
-    for name in ("first", "second", "third"):
-        queue.enqueue(job(name))
+    queue = build_queue(redis_client)
+    queued = enqueue_jobs(queue, 3)
 
-    claimed = [claim_job(queue).job_id for _ in range(3)]
+    claimed = [job_id_of(claim(queue)) for _ in range(3)]
 
-    assert claimed == ["first", "second", "third"]
+    assert claimed == queued
 
 
-def test_pending_count_follows_the_queue(redis_client: Redis) -> None:
-    queue = JobQueue(redis_client)
-    assert queue.pending_count() == 0
+def test_a_job_is_a_single_payload_field_holding_its_json(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    job = build_job()
 
-    queue.enqueue(job("first"))
-    queue.enqueue(job("second"))
-    assert queue.pending_count() == 2
+    queue.enqueue(job)
 
-    queue.claim(TIMEOUT)
-    assert queue.pending_count() == 1
+    [fields] = entries_of(redis_client, JOBS_STREAM)
+    assert list(fields) == [PAYLOAD_FIELD.encode()]
+    assert Job.model_validate_json(fields[PAYLOAD_FIELD.encode()]) == job
 
 
 def test_claim_returns_none_when_no_job_comes(redis_client: Redis) -> None:
-    assert JobQueue(redis_client).claim(TIMEOUT) is None
+    assert build_queue(redis_client).claim(TIMEOUT) is None
+
+
+def test_creating_the_group_twice_is_harmless(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    [queued] = enqueue_jobs(queue, 1)
+
+    queue.ensure_group()
+
+    assert job_id_of(claim(queue)) == queued
+
+
+def test_jobs_queued_before_the_first_worker_started_are_not_skipped(
+    redis_client: Redis,
+) -> None:
+    queue = JobQueue(redis_client, stream=JOBS_STREAM, group=GROUP, consumer="worker-1")
+    [queued] = enqueue_jobs(queue, 1)
+
+    queue.ensure_group()
+
+    assert job_id_of(claim(queue)) == queued
+
+
+def test_a_redis_error_other_than_an_existing_group_is_not_hidden(
+    redis_client: Redis,
+) -> None:
+    # The key exists but is not a stream.
+    redis_client.set(JOBS_STREAM, "not a stream")
+    queue = JobQueue(redis_client, stream=JOBS_STREAM, group=GROUP, consumer="worker-1")
+
+    with pytest.raises(ResponseError):
+        queue.ensure_group()
 
 
 def test_a_claimed_job_stays_in_redis_until_it_is_acknowledged(
     redis_client: Redis,
 ) -> None:
-    queue = JobQueue(redis_client)
-    queue.enqueue(job("first"))
+    queue = build_queue(redis_client)
+    enqueue_jobs(queue, 1)
+    assert queue.unacknowledged_count() == 0
 
-    message = queue.claim(TIMEOUT)
-    assert message is not None
-    assert redis_client.lrange(PROCESSING_QUEUE_KEY, 0, -1) == [message.decode()]
+    delivery = claim(queue)
+    assert queue.unacknowledged_count() == 1
 
-    queue.ack(message)
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    assert redis_client.llen(PENDING_QUEUE_KEY) == 0
+    queue.ack(delivery)
+    assert queue.unacknowledged_count() == 0
 
 
-def test_a_message_that_is_not_utf8_is_claimed_and_acknowledged_as_raw_bytes(
+def test_an_acknowledged_job_leaves_the_stream(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    [_, waiting] = enqueue_jobs(queue, 2)
+    delivery = claim(queue)
+    # Taken or not, a job is still in the stream until it is acknowledged.
+    assert redis_client.xlen(JOBS_STREAM) == 2
+
+    queue.ack(delivery)
+
+    # Only the job nobody finished is left, and it is still handed out.
+    assert redis_client.xlen(JOBS_STREAM) == 1
+    assert job_id_of(claim(queue)) == waiting
+
+
+def test_a_job_goes_to_one_worker_only(redis_client: Redis) -> None:
+    first = build_queue(redis_client, "worker-1")
+    second = build_queue(redis_client, "worker-2")
+    queued = enqueue_jobs(first, 2)
+
+    claimed = [job_id_of(claim(first)), job_id_of(claim(second))]
+
+    assert claimed == queued
+    assert first.unacknowledged_count() == 2
+
+
+def test_a_worker_finds_back_the_jobs_it_never_acknowledged(
     redis_client: Redis,
 ) -> None:
-    # The client decodes its replies: the queue must not, or this message would make
-    # the Redis command itself fail on every read.
-    unreadable = b"\xff\xfe not utf-8"
-    redis_client.lpush(PENDING_QUEUE_KEY, unreadable)
-    queue = JobQueue(redis_client)
+    queue = build_queue(redis_client)
+    # More than one page, to go through the paging.
+    queued = enqueue_jobs(queue, RECOVERY_PAGE_SIZE + 2)
+    for _ in queued:
+        claim(queue)
 
-    message = queue.claim(TIMEOUT)
+    unfinished = build_queue(redis_client).claim_unfinished()
 
-    assert message == unreadable
-    queue.ack(message)
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
+    assert [job_id_of(delivery) for delivery in unfinished] == queued
 
 
-def test_requeue_interrupted_moves_an_unreadable_message_without_decoding_it(
+def test_acknowledged_jobs_are_not_found_back(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    enqueue_jobs(queue, 2)
+    queue.ack(claim(queue))
+    kept = claim(queue)
+
+    assert queue.claim_unfinished() == [kept]
+
+
+def test_the_unfinished_jobs_of_another_worker_are_not_returned(
     redis_client: Redis,
 ) -> None:
-    redis_client.lpush(PROCESSING_QUEUE_KEY, b"\xff\xfe not utf-8")
+    first = build_queue(redis_client, "worker-1")
+    second = build_queue(redis_client, "worker-2")
+    enqueue_jobs(first, 1)
+    claim(first)
 
-    assert JobQueue(redis_client).requeue_interrupted() == 1
-    assert redis_client.llen(PENDING_QUEUE_KEY) == 1
-
-
-def test_interrupted_jobs_go_back_in_front_of_the_queue_in_order(
-    redis_client: Redis,
-) -> None:
-    queue = JobQueue(redis_client)
-    for name in ("first", "second", "third"):
-        queue.enqueue(job(name))
-    # A previous run took two jobs and died before finishing them.
-    queue.claim(TIMEOUT)
-    queue.claim(TIMEOUT)
-
-    assert queue.requeue_interrupted() == 2
-
-    assert redis_client.llen(PROCESSING_QUEUE_KEY) == 0
-    assert [claim_job(queue).job_id for _ in range(3)] == ["first", "second", "third"]
+    assert second.claim_unfinished() == []
 
 
-def test_requeue_interrupted_does_nothing_on_a_clean_start(redis_client: Redis) -> None:
-    assert JobQueue(redis_client).requeue_interrupted() == 0
+def test_jobs_of_a_dead_worker_are_taken_over(redis_client: Redis) -> None:
+    dead = build_queue(redis_client, "worker-1")
+    alive = build_queue(redis_client, "worker-2")
+    [queued] = enqueue_jobs(dead, 1)
+    claim(dead)
+
+    [taken] = alive.claim_abandoned(min_idle=0)
+
+    assert job_id_of(taken) == queued
+    # The job now belongs to the worker that took it over.
+    assert dead.claim_unfinished() == []
+    assert alive.claim_unfinished() == [taken]
+    alive.ack(taken)
+    assert alive.unacknowledged_count() == 0
 
 
-def test_replies_of_an_unexpected_type_are_rejected() -> None:
-    assert as_text(None) is None
-    assert as_text("value") == "value"
-    assert as_int(3) == 3
-    assert as_bytes(None) is None
-    assert as_bytes(b"value") == b"value"
-    # A client created without decode_responses returns bytes.
-    with pytest.raises(TypeError):
-        as_text(b"value")
-    with pytest.raises(TypeError):
-        as_int("3")
-    with pytest.raises(TypeError):
-        as_bytes("value")
+def test_a_job_a_worker_took_recently_is_left_to_it(redis_client: Redis) -> None:
+    busy = build_queue(redis_client, "worker-1")
+    other = build_queue(redis_client, "worker-2")
+    enqueue_jobs(busy, 1)
+    claim(busy)
+
+    assert other.claim_abandoned(min_idle=3600) == []
+    assert len(busy.claim_unfinished()) == 1
+
+
+def test_a_message_that_is_not_utf8_is_delivered_as_it_is(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    redis_client.xadd(JOBS_STREAM, {PAYLOAD_FIELD: b"\xff\xfe"})
+
+    assert claim(queue).payload == b"\xff\xfe"
+
+
+def test_an_entry_without_payload_is_delivered_empty(redis_client: Redis) -> None:
+    queue = build_queue(redis_client)
+    redis_client.xadd(JOBS_STREAM, {"other": "field"})
+
+    assert claim(queue).payload is None
