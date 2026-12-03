@@ -83,6 +83,17 @@ def test_a_job_goes_from_processing_to_done(worker: Worker) -> None:
     assert worker.queue.unacknowledged_count() == 0
 
 
+def test_a_job_that_is_over_leaves_the_jobs_stream(worker: Worker) -> None:
+    worker.submit()
+    worker.submit(b"fail")
+    worker.push_raw(b"not json")
+
+    worker.consumer.run()
+
+    # Done, failed or unusable: nothing piles up in Redis.
+    assert entries_of(worker.client, JOBS_STREAM) == []
+
+
 def test_the_steps_of_a_job_follow_the_order_of_the_contract(
     worker: Worker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -215,7 +226,7 @@ def test_an_unexpected_error_is_logged_with_its_stack(
     "changes",
     [
         {"name": "x" * 101},
-        {"name": ""},
+        {"name": "Pika\x00chu"},
         {"confidence": 1.5},
         {"confidence": float("nan")},
         {"language": "de"},
@@ -235,6 +246,40 @@ def test_a_reading_the_contract_refuses_fails_that_job_only(
     assert worker.queue.unacknowledged_count() == 0
 
 
+@pytest.mark.parametrize(
+    ("field", "read", "written"),
+    [
+        ("name", " Pikachu", "Pikachu"),
+        ("name", "Pikachu \n", "Pikachu"),
+        ("name", "Pikachu\nex", "Pikachu ex"),
+        ("set_code", "TWM  FR", "TWM FR"),
+        ("set_number", "\t036/167", "036/167"),
+        ("rarity", "Rare\n", "Rare"),
+        ("name", "", None),
+        ("set_code", "   ", None),
+        ("set_number", "\n", None),
+        ("rarity", "", None),
+    ],
+)
+def test_the_whitespace_around_a_text_read_off_the_card_does_not_fail_the_job(
+    worker: Worker, field: str, read: str, written: str | None
+) -> None:
+    changes: dict[str, Any] = {field: read}
+    worker.engine.reading = replace(READING, **changes)
+    job = worker.submit()
+
+    worker.consumer.run()
+
+    # An empty reading is an unread field, not an error (contract §5.3).
+    assert worker.statuses_of(job) == ["processing", "done"]
+    result = worker.volume.read_result(job.job_id)
+    assert result is not None
+    assert getattr(result.result, field) == written
+    # The rest of the card is kept as it was read.
+    assert result.result.language == "en"
+    assert result.result.confidence == 0.9
+
+
 def test_a_missing_image_is_reported_without_calling_the_engine(
     worker: Worker,
 ) -> None:
@@ -244,6 +289,32 @@ def test_a_missing_image_is_reported_without_calling_the_engine(
 
     assert worker.statuses_of(job) == ["processing", "error:IMAGE_NOT_FOUND"]
     assert worker.engine.calls == []
+
+
+def test_a_volume_that_cannot_be_accessed_fails_the_job_not_the_worker(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, caplog: Logs
+) -> None:
+    job = worker.submit()
+    following = worker.submit()
+    has_image = worker.volume.has_image
+
+    def denied_for_the_first_job(checked: Job) -> bool:
+        if checked.job_id == job.job_id:
+            raise PermissionError("Access denied: /data/ocr/jobs")
+        return has_image(checked)
+
+    monkeypatch.setattr(worker.volume, "has_image", denied_for_the_first_job)
+
+    worker.consumer.run()
+
+    # The backend gets a final status, and the worker carries on with the next job.
+    assert worker.statuses_of(job) == ["processing", "error:INFERENCE_FAILED"]
+    assert worker.statuses_of(following) == ["processing", "done"]
+    assert worker.engine.calls == [following.job_id]
+    assert worker.queue.unacknowledged_count() == 0
+    [entry] = logged(caplog, "Image could not be accessed")
+    assert entry["job_id"] == job.job_id
+    assert entry["exc_info"] is not None
 
 
 def test_a_result_that_cannot_be_written_fails_the_job(
@@ -365,6 +436,14 @@ def test_the_faulty_fields_of_an_invalid_job_are_logged_by_name(
         ),
         (b"\xff\xfe", "Unreadable job message dropped"),
         (b"x" * (MESSAGE_MAX_BYTES + 1), "Oversized job message dropped"),
+        # Nested too deep for the JSON parser: a poisoned message must not come
+        # back forever (contract §7).
+        pytest.param(b"[" * 16_000, "Invalid job message dropped", id="nested arrays"),
+        pytest.param(
+            b'{"job_id": ' + b"[" * 16_000,
+            "Invalid job message dropped",
+            id="nested arrays as job id",
+        ),
     ],
 )
 def test_a_message_nobody_can_be_answered_for_is_dropped(

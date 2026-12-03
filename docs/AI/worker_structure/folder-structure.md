@@ -20,7 +20,7 @@ Il ne décrit ni le format des messages, ni celui de `result.json`, ni les statu
 
 | Élément | Emplacement dans le dépôt | Rôle dans un scan |
 |---|---|---|
-| Backend (NestJS) | [`backend/src/modules/scan/`](../../../backend/src/modules/scan) | Génère le `job_id`, dépose l'image dans le Shared Volume, crée le job dans Redis OCR, lit le statut puis le résultat |
+| Backend (NestJS) | [`backend/src/modules/scan/`](../../../backend/src/modules/scan) | À venir (COLLR-420) : génère le `job_id`, dépose l'image dans le Shared Volume, crée le job dans Redis OCR, lit le statut puis le résultat. Aujourd'hui, le module ne contient que le contrat (types, validation, règles). |
 | Worker OCR (Python) | [`microservices/worker-ocr/`](../../../microservices/worker-ocr) | Lit le job et l'image, fait tourner le modèle, écrit le résultat dans le Shared Volume, publie le statut, supprime l'image |
 | Redis OCR | [`devops/k3s/redis-ocr.yaml`](../../../devops/k3s/redis-ocr.yaml) | Transporte les jobs et les statuts, jamais le résultat |
 | Shared Volume | [`devops/k3s/shared-volume-ocr.yaml`](../../../devops/k3s/shared-volume-ocr.yaml) | Contient les fichiers temporaires d'un job : l'image et le résultat |
@@ -40,7 +40,7 @@ Ce qui relève de l'emplacement :
 - Le volume est le PersistentVolumeClaim `shared-volume-ocr` ([`devops/k3s/shared-volume-ocr.yaml`](../../../devops/k3s/shared-volume-ocr.yaml)).
 - Côté Backend, il est monté sur `/data/ocr` ([`devops/k3s/backend.yaml`](../../../devops/k3s/backend.yaml)) et ce chemin est transmis à l'application par la variable `OCR_SHARED_DIR` ([`devops/k3s/backend-config.yaml`](../../../devops/k3s/backend-config.yaml)).
 - Côté Worker OCR, aucun manifest n'existe encore : le worker n'est pas déployé. Il montera le même volume, à l'endroit de son choix, puisque les chemins du contrat sont relatifs à la racine du volume. Il reçoit cet endroit par sa propre variable `OCR_SHARED_DIR`.
-- Fonctionnement et procédure de test du volume : section « Volume partagé OCR » de [`devops/README.md`](../../../devops/README.md).
+- Procédure de test du volume : section « Volume partagé OCR » de [`devops/README.md`](../../../devops/README.md). Sa description du volume (fichiers nommés en UUID à la racine, nettoyage sous 24 h) date d'avant le contrat et doit être corrigée côté DevOps : pour l'arborescence et le nettoyage, c'est le contrat ([§4](../workflow/contrat-backend-worker-ocr.md#4-shared-volume) et [§7](../workflow/contrat-backend-worker-ocr.md#7-pannes-redelivery-et-nettoyage)) qui fait foi.
 
 ---
 

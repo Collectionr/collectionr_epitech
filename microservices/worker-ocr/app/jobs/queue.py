@@ -128,8 +128,16 @@ class JobQueue:
         ]
 
     def ack(self, delivery: Delivery) -> None:
-        """Tells Redis the job is over: it will not be delivered again."""
-        self._client.xack(self._stream, self._group, delivery.entry_id)
+        """Tells Redis the job is over: it is not delivered again and leaves the stream.
+
+        A stream keeps an acknowledged entry: without the removal, the jobs stream
+        would grow forever. Both in one transaction, so that no acknowledged entry is
+        left behind. Removing is right as long as a single group reads the stream.
+        """
+        with self._client.pipeline(transaction=True) as transaction:
+            transaction.xack(self._stream, self._group, delivery.entry_id)
+            transaction.xdel(self._stream, delivery.entry_id)
+            transaction.execute()
 
     def unacknowledged_count(self) -> int:
         """Jobs taken by a worker of the group and not acknowledged yet."""

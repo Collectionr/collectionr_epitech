@@ -15,7 +15,7 @@ from app.inference.engine import (
     ModelUnavailableError,
     NoCardDetectedError,
 )
-from app.jobs.contract import MESSAGE_MAX_BYTES
+from app.jobs.contract import MESSAGE_MAX_BYTES, SCHEMA_VERSION
 from app.jobs.events import EventPublisher
 from app.jobs.models import (
     CardResult,
@@ -83,6 +83,17 @@ def _error_code(error: InferenceError) -> ErrorCode:
         if isinstance(error, error_type):
             return code
     return ErrorCode.INFERENCE_FAILED
+
+
+def _clean(text: str | None) -> str | None:
+    """Text read by the model, without the whitespace an OCR leaves around it.
+
+    Line breaks and runs of spaces become one space. Nothing left is an unread
+    field (contract §5.3): it must not fail the whole job.
+    """
+    if text is None:
+        return None
+    return " ".join(text.split()) or None
 
 
 class JobConsumer:
@@ -262,7 +273,15 @@ class JobConsumer:
 
         Returns the failure, None on success, and the inference time in milliseconds.
         """
-        if not self._volume.has_image(job):
+        try:
+            image_found = self._volume.has_image(job)
+        except OSError:
+            # The volume itself fails (access rights, I/O error): not a missing image.
+            logger.exception(
+                "Image could not be accessed", extra={"job_id": job.job_id}
+            )
+            return ErrorCode.INFERENCE_FAILED, 0
+        if not image_found:
             return ErrorCode.IMAGE_NOT_FOUND, 0
 
         start = time.perf_counter()
@@ -272,11 +291,11 @@ class JobConsumer:
             # Checked here, inside the error handling: a model returning values the
             # contract refuses (numpy types, overlong text) fails that job only.
             result = CardResult(
-                name=reading.name,
-                set_code=reading.set_code,
-                set_number=reading.set_number,
+                name=_clean(reading.name),
+                set_code=_clean(reading.set_code),
+                set_number=_clean(reading.set_number),
                 language=reading.language,
-                rarity=reading.rarity,
+                rarity=_clean(reading.rarity),
                 confidence=reading.confidence,
                 model_version=self._engine.model_version,
                 processing_ms=duration_ms,
@@ -294,7 +313,12 @@ class JobConsumer:
 
         try:
             self._volume.write_result(
-                ResultFile(job_id=job.job_id, produced_at=self._clock(), result=result)
+                ResultFile(
+                    schema_version=SCHEMA_VERSION,
+                    job_id=job.job_id,
+                    produced_at=self._clock(),
+                    result=result,
+                )
             )
         except OSError:
             logger.exception(
@@ -312,7 +336,13 @@ class JobConsumer:
             else EventError(code=failure, message=_ERROR_MESSAGES[failure])
         )
         self._events.publish(
-            Event(job_id=job_id, status=status, emitted_at=self._clock(), error=error)
+            Event(
+                schema_version=SCHEMA_VERSION,
+                job_id=job_id,
+                status=status,
+                emitted_at=self._clock(),
+                error=error,
+            )
         )
 
     def _delete_image(self, job: Job) -> None:

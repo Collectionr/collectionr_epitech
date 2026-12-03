@@ -8,7 +8,9 @@ from pydantic import ValidationError
 from app.jobs.contract import (
     CARD_NAME_MAX_LENGTH,
     ERROR_MESSAGE_MAX_LENGTH,
+    MESSAGE_MAX_BYTES,
     PROCESSING_MS_MAX,
+    SCHEMA_VERSION,
 )
 from app.jobs.models import (
     CardResult,
@@ -186,8 +188,48 @@ def test_the_job_id_of_an_invalid_message_is_used_only_if_valid(
     assert extract_job_id(message) == job_id
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[" * (MESSAGE_MAX_BYTES - 1),
+        '{"job_id": "' + JOB_ID + '", "extra": ' + "[" * 15_000,
+        '{"a":' * 3_000,
+    ],
+    ids=["arrays", "arrays after a valid job id", "objects"],
+)
+def test_a_message_nested_too_deep_to_be_parsed_has_no_job_id(message: str) -> None:
+    # The JSON parser gives up with a RecursionError, which is not a ValueError.
+    assert len(message) <= MESSAGE_MAX_BYTES
+    assert extract_job_id(message) is None
+
+
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [
+        (Event, "event-done.json"),
+        (Event, "event-error.json"),
+        (ResultFile, "result-file.json"),
+    ],
+)
+def test_a_document_without_its_version_is_refused(
+    model: type[Event] | type[ResultFile], name: str
+) -> None:
+    fields = example_fields(name)
+    del fields["schema_version"]
+
+    with pytest.raises(ValidationError) as error:
+        model.model_validate_json(json.dumps(fields))
+
+    assert broken_fields(error.value) == {"schema_version"}
+
+
 def test_an_event_leaves_the_error_out_unless_the_job_failed() -> None:
-    event = Event(job_id=JOB_ID, status=EventStatus.DONE, emitted_at=NOW)
+    event = Event(
+        schema_version=SCHEMA_VERSION,
+        job_id=JOB_ID,
+        status=EventStatus.DONE,
+        emitted_at=NOW,
+    )
 
     assert json.loads(event.to_json()) == {
         "schema_version": 1,
@@ -204,12 +246,23 @@ def test_an_error_is_refused_on_an_event_that_is_not_an_error(
     error = EventError(code=ErrorCode.INFERENCE_FAILED, message="Inference failed")
 
     with pytest.raises(ValidationError):
-        Event(job_id=JOB_ID, status=status, emitted_at=NOW, error=error)
+        Event(
+            schema_version=SCHEMA_VERSION,
+            job_id=JOB_ID,
+            status=status,
+            emitted_at=NOW,
+            error=error,
+        )
 
 
 def test_an_error_event_needs_its_error() -> None:
     with pytest.raises(ValidationError):
-        Event(job_id=JOB_ID, status=EventStatus.ERROR, emitted_at=NOW)
+        Event(
+            schema_version=SCHEMA_VERSION,
+            job_id=JOB_ID,
+            status=EventStatus.ERROR,
+            emitted_at=NOW,
+        )
 
 
 @pytest.mark.parametrize(

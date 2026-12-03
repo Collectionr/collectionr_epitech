@@ -133,6 +133,7 @@ def test_a_job_without_result_file_has_no_result(
         example("result-file.json")
         .replace('"schema_version": 1', '"schema_version": 2')
         .encode(),
+        example("result-file.json").replace('"schema_version": 1,', "").encode(),
         example("result-file.json").encode() + b" " * MESSAGE_MAX_BYTES,
     ],
     ids=[
@@ -142,6 +143,7 @@ def test_a_job_without_result_file_has_no_result(
         "not utf-8",
         "result of another job",
         "unknown version",
+        "no version",
         "oversized",
     ],
 )
