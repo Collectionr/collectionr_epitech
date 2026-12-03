@@ -54,11 +54,11 @@ describe('handler simulé de la recherche dans le catalogue', () => {
     ]);
   });
 
-  it('renvoie chaque carte avec son set, sans rareté ni catégorie (comme la PR #123)', async () => {
+  it('renvoie chaque carte avec son set, sa rareté et sa catégorie (comme la PR #123)', async () => {
     const [furret] = await service.search('fouinar');
 
     expect(furret?.set.nameFr).toBe('Ténèbres Embrasées');
-    expect(furret?.card).toMatchObject({ rarity: null, category: null });
+    expect(furret?.card).toMatchObject({ rarity: 'Uncommon', category: 'Pokemon' });
   });
 
   it('renvoie la carte à plat, avec son set imbriqué', async () => {
@@ -69,6 +69,8 @@ describe('handler simulé de la recherche dans le catalogue', () => {
         tcgdexId: 'swsh3-136',
         name: 'Furret',
         nameFr: 'Fouinar',
+        category: 'Pokemon',
+        rarity: 'Uncommon',
         set: expect.objectContaining({ tcgdexId: 'swsh3', abbreviationFr: null }),
       }),
     ]);

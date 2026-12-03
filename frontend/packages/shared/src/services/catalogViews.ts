@@ -16,7 +16,7 @@ import {
 interface CardViewOptions {
   /**
    * Catégorie et rareté facultatives : absentes, elles valent `null`. Pour un résultat de
-   * recherche, qui ne les porte pas encore (PR #123, COLLR-459).
+   * recherche, tant que la PR #123 (COLLR-459), qui les renvoie, n'est pas mergée.
    */
   detailsOptional?: boolean;
 }

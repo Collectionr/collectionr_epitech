@@ -39,6 +39,18 @@ describe('catalogService.search', () => {
     expect(found?.set).not.toHaveProperty('abbreviationFr');
   });
 
+  it('lit la catégorie et une rareté nulle telles que la recherche les renvoie', async () => {
+    const withoutRarity = {
+      ...EXPECTED,
+      card: { ...TEST_CARD, category: 'Trainer', rarity: null },
+    };
+    const { service } = serviceReturning([searchResponseItem(withoutRarity)]);
+
+    const [found] = await service.search('Dracaufeu');
+
+    expect(found?.card).toMatchObject({ category: 'Trainer', rarity: null });
+  });
+
   it('accepte une carte sans rareté ni catégorie, et les laisse vides', async () => {
     const { service } = serviceReturning([withoutDetails()]);
 

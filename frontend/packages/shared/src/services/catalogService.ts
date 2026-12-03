@@ -32,8 +32,9 @@ export interface CatalogServiceOptions {
 }
 
 /**
- * Résultat de recherche : la carte à plat, son set imbriqué. Rareté et catégorie sont lues si la
- * réponse les porte, `null` sinon (la PR #123 ne les renvoie pas encore).
+ * Résultat de recherche : la carte à plat, son set imbriqué. La PR #123 renvoie rareté et catégorie
+ * au format de `CardViewDto` ; elles restent lues comme facultatives (`null` si absentes) tant
+ * qu'elle n'est pas mergée.
  */
 function parseCatalogCard(value: unknown, path: string): CatalogCard {
   return {

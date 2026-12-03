@@ -9,13 +9,14 @@ export interface CardView {
   /** Nom français, s'il existe */
   nameFr: string | null;
   /**
-   * Catégorie, code anglais (Pokemon, Trainer, Energy) traduit par le front. `null` dans un
-   * résultat de recherche tant que la recherche ne la renvoie pas (PR #123, COLLR-459).
+   * Catégorie, code anglais (Pokemon, Trainer, Energy) traduit par le front. Lue comme facultative
+   * dans un résultat de recherche (`null` si la réponse ne la porte pas) tant que la PR #123
+   * (COLLR-459) n'est pas mergée.
    */
   category: string | null;
   /**
-   * Rareté, code anglais (« Holo Rare »), si elle est connue. `null` dans un résultat de
-   * recherche tant que la recherche ne la renvoie pas : elle est alors masquée.
+   * Rareté, code anglais (« Holo Rare »), `null` si la carte n'en a pas ou si la réponse ne la
+   * porte pas : elle est alors masquée.
    */
   rarity: string | null;
   /** Base de l'URL de l'image anglaise, sans extension (ajouter `/low.webp` ou `/high.webp`) */

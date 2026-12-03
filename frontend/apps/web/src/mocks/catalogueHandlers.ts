@@ -44,7 +44,8 @@ function matches(catalogueCard: MockCatalogueCard, term: string): boolean {
 
 /**
  * Carte au format de la réponse du back (`CardSearchResponseDto`, PR #123) : à plat, set imbriqué,
- * nom dans la langue par défaut (anglais), sans rareté ni catégorie ni impressions.
+ * nom dans la langue par défaut (anglais), catégorie et rareté en codes anglais comme dans
+ * `CardViewDto`, sans impressions.
  */
 function toSearchResponse(catalogueCard: MockCatalogueCard) {
   const { card, set } = catalogueCard;
@@ -55,6 +56,8 @@ function toSearchResponse(catalogueCard: MockCatalogueCard) {
     name: card.nameEn,
     nameEn: card.nameEn,
     nameFr: card.nameFr,
+    category: card.category,
+    rarity: card.rarity,
     set: { ...set, abbreviationFr: null },
     imageUrlEn: card.imageUrlEn,
     imageUrlFr: card.imageUrlFr,
