@@ -1,16 +1,17 @@
-"""From the raw answer of the model to a CardReading (contract §5.3).
+"""From the raw answers of the model to a CardReading (contract §5.3).
 
-The model is asked for a JSON object (app/inference/prompt.py). What it writes is
-never trusted: every field is checked here, and a value that cannot be what is
-printed on a card becomes None. A field that was not read is not an error
-(contract: « ne pas deviner »); a missing card is one, and so is an answer that is
-not the JSON asked for.
+The model is asked for JSON objects (app/inference/prompt.py), one per look at the
+picture. What it writes is never trusted: every field is checked here, and a value
+that cannot be what is printed on a card becomes None. A field that was not read is
+not an error (contract: « ne pas deviner »); a missing card is one, and so is a
+first answer that is not the JSON asked for.
 """
 
 import json
 import math
 import re
 import unicodedata
+from dataclasses import dataclass
 from typing import Literal
 
 from app.inference.engine import CardReading, NoCardDetectedError
@@ -21,18 +22,17 @@ from app.jobs.contract import (
     SET_NUMBER_MAX_LENGTH,
 )
 
-# Version of the prompt and of the checks below, written in the `model_version` of
+# Version of the prompts and of the checks below, written in the `model_version` of
 # every result: to be incremented when either changes what the worker answers.
-READING_REVISION = 1
-
-# The fields a card is identified by (contract §6.4): the confidence is theirs.
-_IDENTIFYING_FIELDS = ("name", "set_number")
-_FIELDS = (*_IDENTIFYING_FIELDS, "set_code", "language")
+READING_REVISION = 2
 
 # The set code is no part of the confidence, so the backend cannot tell a code that
 # was read from one that was made up: one the model gave less than this probability
-# is dropped here. On the reference cards, every code it made up was under 0.25.
+# is dropped here. On the reference cards, no code kept this way is wrong (README).
 SET_CODE_MIN_PROBABILITY = 0.5
+
+# A box narrower or lower than this share of the picture is not that of a card.
+BOX_MIN_SHARE = 0.05
 
 # What the model writes when it gives a text instead of the null it was asked for.
 # "..." is the placeholder of the prompt, copied as is.
@@ -51,18 +51,31 @@ _LANGUAGES: dict[str, Literal["fr", "en"]] = {
     "english": "en",
 }
 
+# Kana, kanji or hangul. A card whose name is written with them is neither French
+# nor English, and the model says "fr" of it all the same: the prompt gives it no
+# other choice.
+_EAST_ASIAN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
 # A set code as printed: three capitals or digits at least, then the language
 # (`TWM FR`). Two letters alone are the language, read without the code.
 _SET_CODE = re.compile(r"[A-Z0-9]{3,6}(?:[ -]?[A-Z]{2})?")
-# A card number as printed: `036/167`, `TG03/TG30`, `SV001/SV122`, or a promo number,
-# which has letters and no slash (`SWSH123`). Never more than three digits in a row:
-# four are a Pokédex number (`N° 0404`), not a card number.
-_SET_NUMBER = re.compile(
-    r"[A-Z]{0,4}\d{1,3}[A-Z]?/[A-Z]{0,4}\d{1,3}|(?P<letters>[A-Z]{1,5}) ?\d{1,3}"
-)
+# The two numbers of a card number, as printed: `036/167`, `TG03/TG30`,
+# `SV001/SV122`. Never more than three digits in a row: four are a Pokédex number
+# (`N° 0404`), not a card number.
+_SLASHED = r"[A-Z]{0,4}\d{1,3}[A-Z]?/[A-Z]{0,4}\d{1,3}"
+# A card number: these two numbers, or a promo number, which has letters and no
+# slash (`SWSH123`).
+_SET_NUMBER = re.compile(rf"{_SLASHED}|(?P<letters>[A-Z]{{1,5}}) ?\d{{1,3}}")
+# The two numbers inside a longer text, when the model copied what is printed next
+# to them: the rarity of a Japanese card (`066/064 AR`), the set code. Nothing that
+# could be a piece of a longer number on either side.
+_SLASHED_INSIDE = re.compile(rf"(?<![A-Z0-9/]){_SLASHED}(?![A-Z0-9/])")
 # Letters followed by digits that are not a promo number: the hit points of the card.
 _HIT_POINTS = frozenset({"PV", "HP"})
 _AROUND_SLASH = re.compile(r"\s*/\s*")
+# The mark printed after the name of some cards, in a type of its own. The model
+# reads it stuck to the name (`NoctaliVMAX`).
+_NAME_MARK = re.compile(r"(?:VMAX|VSTAR|V-UNION|GX|EX|V)$")
 
 _FENCE_START = re.compile(r"^```(?:json)?\s*")
 _FENCE_END = re.compile(r"\s*```$")
@@ -71,8 +84,54 @@ _SPACES = re.compile(r"\s+")
 _VALUE = r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,}"]+)'
 
 
-def read_card(answer: Answer) -> CardReading | None:
-    """The card the model described, every field checked.
+@dataclass(frozen=True)
+class CardBox:
+    """Where the card is in the picture.
+
+    The edges are shares of the width and of the height of the picture: 0 is its
+    left or its top, 1 its right or its bottom.
+    """
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+    # Wider than tall, in pixels: the card lies on its side in the picture.
+    on_its_side: bool = False
+
+
+@dataclass(frozen=True)
+class Card:
+    """What the whole picture told: which card it is, and where it is."""
+
+    name: str | None = None
+    language: Literal["fr", "en"] | None = None
+    # Probability the model gave to the name it wrote. 0 without a name.
+    name_probability: float = 0.0
+    # None when the model did not say where the card is.
+    box: CardBox | None = None
+
+
+@dataclass(frozen=True)
+class Name:
+    """The name of the card, read again on its top."""
+
+    name: str | None = None
+    probability: float = 0.0
+
+
+@dataclass(frozen=True)
+class SmallPrint:
+    """What the bottom of the card told, once enlarged."""
+
+    set_number: str | None = None
+    set_code: str | None = None
+    # Probability the model gave to the number it wrote. 0 without a number.
+    number_probability: float = 0.0
+
+
+def read_card(answer: Answer) -> Card | None:
+    """The card the model described on the whole picture, every field checked.
 
     None when the answer is not the JSON asked for: the model can be asked again.
     Raises NoCardDetectedError when the model saw no card in the picture.
@@ -82,28 +141,70 @@ def read_card(answer: Answer) -> CardReading | None:
         return None
     if fields.get("card") is False:
         raise NoCardDetectedError("The model saw no card in the image")
-    if not any(field in fields for field in _FIELDS):
+    if "name" not in fields and "language" not in fields:
         return None
 
-    written_number = _text(fields.get("set_number"), SET_NUMBER_MAX_LENGTH)
-    reading = {
-        "name": _name(fields.get("name")),
-        "set_number": _set_number(written_number),
-        "set_code": _set_code(fields.get("set_code"), written_number),
-    }
-    if _probability(answer, "set_code") < SET_CODE_MIN_PROBABILITY:
-        reading["set_code"] = None
-    return CardReading(
-        name=reading["name"],
-        set_code=reading["set_code"],
-        set_number=reading["set_number"],
+    name = _name(fields.get("name"))
+    return Card(
+        name=name,
         language=_language(fields.get("language")),
+        name_probability=_probability(answer, "name") if name else 0.0,
+        box=_box(fields.get("bbox_2d"), answer.picture_size),
+    )
+
+
+def read_name(answer: Answer) -> Name:
+    """The name the model read on the top of the card. Empty when it read none."""
+    name = _name((_parse(answer.text) or {}).get("name"))
+    if name is None:
+        return Name()
+    return Name(name=name, probability=_probability(answer, "name"))
+
+
+def read_small_print(answer: Answer) -> SmallPrint:
+    """The number and the set code the model read on the bottom of the card.
+
+    Empty when the answer is not the JSON asked for: these fields are then not read.
+    """
+    fields = _parse(answer.text)
+    if fields is None:
+        return SmallPrint()
+    written_number = _text(fields.get("set_number"), SET_NUMBER_MAX_LENGTH)
+    number = _set_number(written_number)
+    code = _set_code(fields.get("set_code"), written_number)
+    if _probability(answer, "set_code") < SET_CODE_MIN_PROBABILITY:
+        code = None
+    return SmallPrint(
+        set_number=number,
+        set_code=code,
+        number_probability=_probability(answer, "set_number") if number else 0.0,
+    )
+
+
+def reading_of(card: Card, small_print: SmallPrint) -> CardReading:
+    """The reading of the contract, from what each look at the picture told.
+
+    The confidence is that of the fields that identify the card (contract §6.4),
+    from 0 to 1: the probabilities of the name and of the number, multiplied. 1 when
+    the model saw no other way to read them, lower as it hesitated on a letter or a
+    digit. 0 when none of them was read, or when the probabilities are not known.
+    """
+    probabilities = [
+        probability
+        for value, probability in (
+            (card.name, card.name_probability),
+            (small_print.set_number, small_print.number_probability),
+        )
+        if value is not None
+    ]
+    return CardReading(
+        name=card.name,
+        set_code=small_print.set_code,
+        set_number=small_print.set_number,
+        language=_language_of(card),
         # Not asked to the model (app/inference/prompt.py).
         rarity=None,
-        confidence=_confidence(
-            answer,
-            [field for field in _IDENTIFYING_FIELDS if reading[field] is not None],
-        ),
+        confidence=round(math.prod(probabilities), 4) if probabilities else 0.0,
     )
 
 
@@ -144,6 +245,10 @@ def _name(value: object) -> str | None:
     name = _text(value, CARD_NAME_MAX_LENGTH)
     if name is None or not any(character.isalpha() for character in name):
         return None
+    mark = _NAME_MARK.search(name)
+    # Capitals right after a small letter: no name is written that way.
+    if mark and mark.start() > 0 and name[mark.start() - 1].islower():
+        name = f"{name[: mark.start()]} {mark.group()}"
     return name
 
 
@@ -152,7 +257,11 @@ def _set_number(written: str | None) -> str | None:
         return None
     number = _AROUND_SLASH.sub("/", written).upper()
     match = _SET_NUMBER.fullmatch(number)
-    if match is None or match.group("letters") in _HIT_POINTS:
+    if match is None:
+        inside = _SLASHED_INSIDE.findall(number)
+        # Two of them: which one is the number of the card cannot be told.
+        return inside[0] if len(inside) == 1 else None
+    if match.group("letters") in _HIT_POINTS:
         return None
     return number
 
@@ -171,26 +280,49 @@ def _set_code(value: object, written_number: str | None) -> str | None:
     return code
 
 
+def _language_of(card: Card) -> Literal["fr", "en"] | None:
+    """The language the model gave, unless the name of the card rules it out."""
+    if card.name is not None and _EAST_ASIAN.search(card.name):
+        return None
+    return card.language
+
+
 def _language(value: object) -> Literal["fr", "en"] | None:
     if not isinstance(value, str):
         return None
     return _LANGUAGES.get(value.strip().casefold())
 
 
+def _box(value: object, picture_size: tuple[int, int] | None) -> CardBox | None:
+    """The box the model gave, in pixels of the picture it saw, as shares of it."""
+    if picture_size is None or not isinstance(value, list) or len(value) != 4:
+        return None
+    corners = [
+        float(corner)
+        for corner in value
+        if isinstance(corner, int | float) and not isinstance(corner, bool)
+    ]
+    if len(corners) != 4 or not all(math.isfinite(corner) for corner in corners):
+        return None
+    width, height = picture_size
+    if width <= 0 or height <= 0:
+        return None
+    # The corners in any order, and no further than the edges of the picture.
+    left, right = sorted(min(max(x, 0.0), width) for x in corners[0::2])
+    top, bottom = sorted(min(max(y, 0.0), height) for y in corners[1::2])
+    if right - left < BOX_MIN_SHARE * width or bottom - top < BOX_MIN_SHARE * height:
+        return None
+    return CardBox(
+        left=left / width,
+        top=top / height,
+        right=right / width,
+        bottom=bottom / height,
+        on_its_side=right - left > bottom - top,
+    )
+
+
 def _compact(text: str) -> str:
     return _SPACES.sub("", text).upper()
-
-
-def _confidence(answer: Answer, fields: list[str]) -> float:
-    """How sure the model was of the fields that identify the card, from 0 to 1.
-
-    The probabilities of what it wrote for these fields, multiplied together: 1
-    when it saw no other way to read them, lower as it hesitated on a letter or a
-    digit. 0 when none of them was read, or when the probabilities are not known.
-    """
-    if not fields:
-        return 0.0
-    return round(math.prod(_probability(answer, field) for field in fields), 4)
 
 
 def _probability(answer: Answer, field: str) -> float:

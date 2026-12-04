@@ -12,10 +12,12 @@ result file. What is read is compared with the answers, and logged next to what
 the evaluation of the model measured on the same cards (COLLR-534): one JSON line
 per card, then one for the scores, on stdout (`-s` shows them).
 
-The worker is not asked to match the evaluation on every field. Its prompt gave as
-examples the set code of 12 of the 15 cards and the number of 2 of them, and the
-model copies an example when it cannot read the card: the worker's prompt has none
-of them (app/inference/prompt.py), so its figures are lower and say what is read.
+The worker is not compared with the evaluation field for field. It reads the name
+and the number better: it looks at the bottom of the card again, enlarged, where
+the evaluation read the whole picture at once (app/inference/qwen_engine.py). It
+gives fewer set codes: the prompt of the evaluation gave as examples the set code
+of 12 of the 15 cards, and the model copies an example when it cannot read the
+card. The worker's prompts have none of them (app/inference/prompt.py).
 """
 
 import json
@@ -72,8 +74,8 @@ EVALUATION_IDENTIFIED = 10 / 15
 # What the worker must still read right: one card less than what it was measured
 # at when this was written (README, « Mesures sur les cartes de référence »), so
 # that a slightly different machine passes and a real loss does not.
-MINIMUM = {"name": 13 / 15, "set_number": 10 / 15}
-MINIMUM_IDENTIFIED = 9 / 15
+MINIMUM = {"name": 14 / 15, "set_number": 14 / 15}
+MINIMUM_IDENTIFIED = 14 / 15
 
 MIME_TYPES: dict[str, ImageMimeType] = {
     ".png": "image/png",

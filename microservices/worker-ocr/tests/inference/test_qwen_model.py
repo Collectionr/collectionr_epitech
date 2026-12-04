@@ -20,7 +20,7 @@ from app.inference.engine import (
     ModelLoadError,
     ModelUnavailableError,
 )
-from app.inference.qwen_model import Answer, QwenModel
+from app.inference.qwen_model import Answer, QwenModel, Region
 
 MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
 PROMPT = "Quelle est cette carte ?"
@@ -31,9 +31,20 @@ class FakeOutOfMemoryError(RuntimeError):
     """Stands for torch.cuda.OutOfMemoryError."""
 
 
+# Size of the photo the doubles open, and how the processor then cuts it: rows and
+# columns of 14 px patches.
+PHOTO_SIZE = (840, 1148)
+PHOTO_GRID = [1, 82, 60]
+
+
 class FakePicture:
-    def __init__(self) -> None:
+    def __init__(
+        self, size: tuple[int, int] = PHOTO_SIZE, steps: tuple[Any, ...] = ()
+    ) -> None:
         self.mode = "as stored"
+        self.size = size
+        # What was done to the photo to get this picture, in order.
+        self.steps = steps
 
     def __enter__(self) -> Self:
         return self
@@ -44,6 +55,19 @@ class FakePicture:
     def convert(self, mode: str) -> Self:
         self.mode = mode
         return self
+
+    def crop(self, box: tuple[int, int, int, int]) -> "FakePicture":
+        left, top, right, bottom = box
+        return FakePicture((right - left, bottom - top), (*self.steps, ("crop", box)))
+
+    def rotate(self, angle: int, *, expand: bool) -> "FakePicture":
+        assert expand
+        width, height = self.size
+        size = (height, width) if angle % 180 else (width, height)
+        return FakePicture(size, (*self.steps, ("rotate", angle)))
+
+    def resize(self, size: tuple[int, int], resample: str) -> "FakePicture":
+        return FakePicture(size, (*self.steps, ("resize", size, resample)))
 
 
 class FakeInputs(dict[str, Any]):
@@ -90,8 +114,13 @@ class FakeProcessor:
     ) -> FakeInputs:
         assert text == ["<chat>"]
         self.pictures.extend(images)
+        [picture] = images
+        width, height = picture.size
         self.inputs.append(
-            FakeInputs(input_ids=SimpleNamespace(shape=(1, PROMPT_LENGTH)))
+            FakeInputs(
+                input_ids=SimpleNamespace(shape=(1, PROMPT_LENGTH)),
+                image_grid_thw=[[1, height // 14, width // 14]],
+            )
         )
         return self.inputs[-1]
 
@@ -109,6 +138,8 @@ class Libraries:
     network_load: tuple[str, dict[str, Any]] | None = None
     processor_load: tuple[str, dict[str, Any]] | None = None
     cache_emptied: int = 0
+    # Size of the photo a file opens as.
+    photo_size: tuple[int, int] = PHOTO_SIZE
 
     def load_network(self, model: str, **options: Any) -> FakeNetwork:
         self.network_load = (model, options)
@@ -123,18 +154,17 @@ class Libraries:
     def empty_cache(self) -> None:
         self.cache_emptied += 1
 
+    def open_picture(self, stream: BinaryIO) -> FakePicture:
+        """Pillow's Image.open: only a content starting with `picture` is one."""
+        if not stream.read().startswith(b"picture"):
+            raise OSError("cannot identify image file")
+        return FakePicture(self.photo_size)
+
 
 def fake_module(name: str, **attributes: object) -> ModuleType:
     module = ModuleType(name)
     vars(module).update(attributes)
     return module
-
-
-def open_picture(stream: BinaryIO) -> FakePicture:
-    """Pillow's Image.open: only a content starting with `picture` is one."""
-    if not stream.read().startswith(b"picture"):
-        raise OSError("cannot identify image file")
-    return FakePicture()
 
 
 @pytest.fixture
@@ -160,7 +190,10 @@ def libraries(monkeypatch: pytest.MonkeyPatch) -> Libraries:
     )
     pillow = fake_module(
         "PIL",
-        Image=SimpleNamespace(open=open_picture),
+        Image=SimpleNamespace(
+            open=libraries.open_picture,
+            Resampling=SimpleNamespace(LANCZOS="lanczos"),
+        ),
         ImageOps=SimpleNamespace(exif_transpose=lambda picture: picture),
     )
     for module in (torch, transformers, pillow):
@@ -259,22 +292,23 @@ def test_weights_that_cannot_be_loaded_prevent_the_load(
 
     assert error.value.reason == reason
     assert error.value.__cause__ is failure
-    # Still not loaded: a question is refused, not sent to half a model.
+    # Still not loaded: a picture is refused, not shown to half a model.
     with pytest.raises(ModelUnavailableError):
-        model.answer(image, PROMPT)
+        model.open(image)
 
 
-def test_a_model_that_was_not_loaded_cannot_answer(image: Path) -> None:
+def test_a_model_that_was_not_loaded_opens_no_picture(image: Path) -> None:
     with pytest.raises(ModelUnavailableError):
-        QwenModel(MODEL).answer(image, PROMPT)
+        QwenModel(MODEL).open(image)
 
 
 def test_answer_shows_the_picture_and_the_prompt_to_the_model(
     libraries: Libraries, model: QwenModel, image: Path
 ) -> None:
-    answer = model.answer(image, PROMPT)
+    answer = model.open(image).answer(PROMPT)
 
-    assert answer == Answer(f"generated:{PROMPT_LENGTH}")
+    # With the size the model saw the picture at: its positions are in these pixels.
+    assert answer == Answer(f"generated:{PROMPT_LENGTH}", picture_size=PHOTO_SIZE)
     assert libraries.processor.messages == [
         [
             {
@@ -283,14 +317,18 @@ def test_answer_shows_the_picture_and_the_prompt_to_the_model(
             }
         ]
     ]
+    # The whole photo, as it was stored: the processor resizes it itself.
     [picture] = libraries.processor.pictures
     assert picture.mode == "RGB"
+    assert picture.steps == ()
     [inputs] = libraries.processor.inputs
     assert inputs.device == "cuda"
+    assert inputs["image_grid_thw"] == [PHOTO_GRID]
     # The most likely answer, with the score of every token for the confidence.
     [options] = libraries.network.generations
     assert options == {
         "input_ids": inputs["input_ids"],
+        "image_grid_thw": inputs["image_grid_thw"],
         "max_new_tokens": 128,
         "do_sample": False,
         "output_logits": True,
@@ -301,13 +339,97 @@ def test_answer_shows_the_picture_and_the_prompt_to_the_model(
 def test_a_sampled_answer_is_drawn_close_to_the_most_likely_one(
     libraries: Libraries, model: QwenModel, image: Path
 ) -> None:
-    model.answer(image, PROMPT, sample=True)
+    model.open(image).answer(PROMPT, sample=True)
 
     [options] = libraries.network.generations
     assert options["do_sample"] is True
     assert options["temperature"] == 0.3
     assert options["top_p"] == 0.9
     assert options["output_logits"] is True
+
+
+def test_the_file_is_read_once_for_all_the_questions_about_it(
+    libraries: Libraries, model: QwenModel, image: Path
+) -> None:
+    picture = model.open(image)
+    image.unlink()
+
+    picture.answer(PROMPT)
+    picture.answer(PROMPT, region=Region(0.0, 0.5, 1.0, 1.0))
+
+    assert len(libraries.network.generations) == 2
+
+
+def test_a_part_of_the_picture_is_cut_out_and_enlarged(
+    libraries: Libraries, model: QwenModel, image: Path
+) -> None:
+    # The bottom eighth of the photo, half of its width.
+    region = Region(left=0.25, top=0.875, right=0.75, bottom=1.0)
+
+    answer = model.open(image).answer(PROMPT, region=region)
+
+    [part] = libraries.processor.pictures
+    # 420 x 144 px of the photo, twice as large and no more, in whole visual tokens
+    # (28 px): the processor keeps these sides.
+    assert part.steps == (
+        ("crop", (210, 1004, 630, 1148)),
+        ("resize", (840, 280), "lanczos"),
+    )
+    assert answer.picture_size == (840, 280)
+
+
+def test_a_part_of_a_large_photo_is_brought_down_to_the_size_of_a_region(
+    libraries: Libraries, model: QwenModel, image: Path
+) -> None:
+    libraries.photo_size = (3060, 4080)
+
+    model.open(image).answer(PROMPT, region=Region(0.0, 0.78, 1.0, 1.0))
+
+    [part] = libraries.processor.pictures
+    crop, resize = part.steps
+    assert crop == ("crop", (0, 3182, 3060, 4080))
+    width, height = resize[1]
+    # About 768 visual tokens, never more.
+    assert width % 28 == 0
+    assert height % 28 == 0
+    assert 700 * 28 * 28 < width * height <= qwen_model.REGION_PIXELS
+
+
+@pytest.mark.parametrize(
+    ("quarter_turns", "angle"),
+    # Pillow turns the other way: counter-clockwise.
+    [(1, -90), (2, -180), (3, -270), (5, -90)],
+)
+def test_a_part_that_lies_on_its_side_is_turned_upright(
+    libraries: Libraries,
+    model: QwenModel,
+    image: Path,
+    quarter_turns: int,
+    angle: int,
+) -> None:
+    region = Region(0.75, 0.0, 1.0, 1.0, quarter_turns=quarter_turns)
+
+    model.open(image).answer(PROMPT, region=region)
+
+    [part] = libraries.processor.pictures
+    crop, turn, resize = part.steps
+    assert crop == ("crop", (630, 0, 840, 1148))
+    assert turn == ("rotate", angle)
+    # Resized as it stands once turned: wide for a quarter turn, tall for a half.
+    width, height = resize[1]
+    assert (width > height) == (quarter_turns % 2 == 1)
+
+
+def test_a_part_reduced_to_nothing_is_still_a_picture(
+    libraries: Libraries, model: QwenModel, image: Path
+) -> None:
+    model.open(image).answer(PROMPT, region=Region(0.5, 0.5, 0.5, 0.5))
+
+    [part] = libraries.processor.pictures
+    assert part.steps == (
+        ("crop", (420, 574, 421, 575)),
+        ("resize", (112, 112), "lanczos"),
+    )
 
 
 @pytest.mark.parametrize("content", [b"", b"not a picture", b"\xff\xd8\xff\xe0 cut"])
@@ -317,7 +439,7 @@ def test_a_file_that_is_not_a_picture_is_unreadable(
     image.write_bytes(content)
 
     with pytest.raises(ImageUnreadableError):
-        model.answer(image, PROMPT)
+        model.open(image)
 
     assert libraries.network.generations == []
 
@@ -329,19 +451,21 @@ def test_a_file_the_volume_cannot_give_is_not_called_unreadable(
 
     # Not ImageUnreadableError: the picture may be fine, the job can be tried again.
     with pytest.raises(FileNotFoundError):
-        model.answer(image, PROMPT)
+        model.open(image)
 
 
 def test_a_gpu_out_of_memory_makes_the_model_unavailable_for_this_job_only(
     libraries: Libraries, model: QwenModel, image: Path
 ) -> None:
     libraries.network.failures.append(FakeOutOfMemoryError("CUDA out of memory"))
+    picture = model.open(image)
 
     with pytest.raises(ModelUnavailableError):
-        model.answer(image, PROMPT)
+        picture.answer(PROMPT)
 
+    # What the failed inference had reserved was given back: the next one fits.
     assert libraries.cache_emptied == 1
-    assert model.answer(image, PROMPT) == Answer(f"generated:{PROMPT_LENGTH}")
+    assert picture.answer(PROMPT).text == f"generated:{PROMPT_LENGTH}"
 
 
 def test_another_failure_of_the_generation_is_passed_on(
@@ -350,6 +474,20 @@ def test_another_failure_of_the_generation_is_passed_on(
     libraries.network.failures.append(RuntimeError("CUDA error: device-side assert"))
 
     with pytest.raises(RuntimeError):
-        model.answer(image, PROMPT)
+        model.open(image).answer(PROMPT)
 
-    assert libraries.cache_emptied == 0
+
+def test_the_gpu_memory_of_an_inference_is_given_back_after_each_one(
+    libraries: Libraries, model: QwenModel, image: Path
+) -> None:
+    # Pictures and their parts come in many sizes: what each inference reserved,
+    # kept, would add up to more than the memory of the GPU.
+    picture = model.open(image)
+
+    picture.answer(PROMPT)
+    picture.answer(PROMPT, region=Region(0.0, 0.75, 1.0, 1.0))
+    libraries.network.failures.append(RuntimeError("CUDA error: device-side assert"))
+    with pytest.raises(RuntimeError):
+        picture.answer(PROMPT)
+
+    assert libraries.cache_emptied == 3

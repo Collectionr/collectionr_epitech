@@ -6,7 +6,8 @@ tests run without them (they are in requirements-qwen.txt, not requirements.txt)
 """
 
 import io
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +23,22 @@ from app.inference.engine import (
 QUANTIZATION = "nf4"
 DEVICE = "cuda"
 
-# Size of the picture handed to the model, in pixels (a visual token covers 28 x 28).
-# More pixels read the small print at the bottom of a card better, for more GPU
-# memory and a longer inference.
-IMAGE_MIN_PIXELS = 256 * 28 * 28
-IMAGE_MAX_PIXELS = 1280 * 28 * 28
+# Side of the square a visual token covers, in pixels, and of the patches the
+# picture is first cut in (four of them are merged in one token).
+TOKEN_SIDE = 28
+PATCH_SIDE = 14
+
+# Size of the picture handed to the model, in pixels. More pixels read the small
+# print at the bottom of a card better, for more GPU memory and a longer inference.
+IMAGE_MIN_PIXELS = 256 * TOKEN_SIDE * TOKEN_SIDE
+IMAGE_MAX_PIXELS = 1280 * TOKEN_SIDE * TOKEN_SIDE
+
+# A part of the picture is brought to about this size before the model sees it:
+# what was a few pixels high in the whole picture becomes readable. Never more than
+# twice its size: beyond, nothing more can be read and the part only gets blurred.
+REGION_PIXELS = 768 * TOKEN_SIDE * TOKEN_SIDE
+REGION_MAX_ENLARGEMENT = 2.0
+REGION_MIN_SIDE = 4 * TOKEN_SIDE
 
 # The expected answer is about 60 tokens long: the bound stops one that loops.
 MAX_NEW_TOKENS = 128
@@ -60,6 +72,43 @@ class Answer:
 
     text: str
     tokens: tuple[Token, ...] = ()
+    # Width and height, in pixels, of the picture as the model saw it, once resized:
+    # a position it writes is in these pixels. None when it is not known.
+    picture_size: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class Region:
+    """A part of a picture, to look at closer.
+
+    The edges are shares of the width and of the height of the picture: 0 is its
+    left or its top, 1 its right or its bottom. `quarter_turns` is the number of
+    quarter turns, clockwise, that put the part upright.
+    """
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+    quarter_turns: int = 0
+
+
+class OpenedPicture:
+    """A picture read once from its file, that the model is asked about."""
+
+    def __init__(self, model: "QwenModel", pixels: Any) -> None:
+        self._model = model
+        self._pixels = pixels
+
+    def answer(
+        self, prompt: str, *, region: Region | None = None, sample: bool = False
+    ) -> Answer:
+        """Asks the model what `prompt` says about the picture, or about a part of it.
+
+        `sample` draws the answer instead of taking the most likely one. Raises
+        ModelUnavailableError if the GPU is out of memory.
+        """
+        return self._model._answer(self._pixels, prompt, region, sample)
 
 
 class QwenModel:
@@ -121,23 +170,15 @@ class QwenModel:
         self._model = model
         self._processor = processor
 
-    def answer(self, image: Path, prompt: str, *, sample: bool = False) -> Answer:
-        """Asks the model what `prompt` says about the image file.
+    def open(self, image: Path) -> OpenedPicture:
+        """Reads the image file once, for all the questions asked about it.
 
-        `sample` draws the answer instead of taking the most likely one. Raises
-        ImageUnreadableError if the file is not a picture, ModelUnavailableError if
-        the model is not loaded or the GPU is out of memory.
+        Raises ImageUnreadableError if the file is not a picture,
+        ModelUnavailableError if the model is not loaded.
         """
         if self._model is None:
             raise ModelUnavailableError("Model is not loaded")
-        picture = self._open(image)
-        try:
-            return self._generate(picture, prompt, sample)
-        except self._torch.cuda.OutOfMemoryError as error:
-            # What the failed inference had reserved is given back: the next job
-            # starts from the memory of the weights alone.
-            self._torch.cuda.empty_cache()
-            raise ModelUnavailableError("GPU out of memory") from error
+        return OpenedPicture(self, self._open(image))
 
     def _open(self, image: Path) -> Any:
         # A failure of the volume (OSError) is not caught here: the picture may be
@@ -151,6 +192,47 @@ class QwenModel:
             # Pillow raises many types on a damaged or oversized file (OSError,
             # SyntaxError, ValueError, DecompressionBombError...).
             raise ImageUnreadableError("Image could not be decoded") from error
+
+    def _answer(
+        self, picture: Any, prompt: str, region: Region | None, sample: bool
+    ) -> Answer:
+        if region is not None:
+            picture = self._cut(picture, region)
+        try:
+            return self._generate(picture, prompt, sample)
+        except self._torch.cuda.OutOfMemoryError as error:
+            raise ModelUnavailableError("GPU out of memory") from error
+        finally:
+            # What the inference had reserved is given back, whatever came of it.
+            # Pictures and their parts come in many sizes: kept from one to the
+            # next, these reserves end up larger than the memory of the GPU.
+            self._torch.cuda.empty_cache()
+
+    def _cut(self, picture: Any, region: Region) -> Any:
+        """The part of the picture, upright and at the size the model reads it."""
+        width, height = picture.size
+        left, top = round(region.left * width), round(region.top * height)
+        part = picture.crop(
+            (
+                left,
+                top,
+                max(left + 1, round(region.right * width)),
+                max(top + 1, round(region.bottom * height)),
+            )
+        )
+        if region.quarter_turns % 4:
+            # Pillow turns counter-clockwise.
+            part = part.rotate(-90 * (region.quarter_turns % 4), expand=True)
+        width, height = part.size
+        scale = min(math.sqrt(REGION_PIXELS / (width * height)), REGION_MAX_ENLARGEMENT)
+        # Sides the processor keeps as they are: whole numbers of visual tokens.
+        return part.resize(
+            (
+                max(REGION_MIN_SIDE, int(width * scale) // TOKEN_SIDE * TOKEN_SIDE),
+                max(REGION_MIN_SIDE, int(height * scale) // TOKEN_SIDE * TOKEN_SIDE),
+            ),
+            self._image.Resampling.LANCZOS,
+        )
 
     def _generate(self, picture: Any, prompt: str, sample: bool) -> Answer:
         messages = [
@@ -176,8 +258,14 @@ class QwenModel:
             inputs = self._processor(
                 text=[text], images=[picture], padding=True, return_tensors="pt"
             ).to(DEVICE)
+            # How the processor cut the picture it resized: rows and columns of
+            # patches (one picture, one frame).
+            _, rows, columns = inputs["image_grid_thw"][0]
             generated = self._model.generate(**inputs, **options)
-            return self._read(generated, prompt_length=inputs["input_ids"].shape[1])
+            answer = self._read(generated, prompt_length=inputs["input_ids"].shape[1])
+        return replace(
+            answer, picture_size=(int(columns) * PATCH_SIDE, int(rows) * PATCH_SIDE)
+        )
 
     def _read(self, generated: Any, prompt_length: int) -> Answer:  # pragma: no cover
         # Tensor code: it only runs with the real libraries, the tests marked
