@@ -94,15 +94,13 @@ La carte et la variante d'une entrée ne changent jamais : pour corriger une err
 
 ### Cotation & Prix
 
-**`DATASOURCE`** — Source de données externe pour les prix (ex: Cardmarket, eBay, TCGPlayer). Le flag `isActive` permet de désactiver une source sans la supprimer.
+**`CARDPRICE`** — Dernier prix connu, en euros, d'une **variante** (ex: Dracaufeu Holo) pour une place de marché, une langue (`fr` ou `en`) et soit un état (`NM` à `DMG`), soit une gradation (société et note, ex: PSA 10). La variante est obligatoire. Cela permet de comparer les prix entre plateformes et d'alimenter l'estimation de prix.
 
-**`CARDPRICE`** — Prix d'une carte pour une source (`sourceId`) et une condition données. Fonctionne sur deux niveaux :
-- **Prix carte** : `cardId` renseigné, `variantId` optionnel — prix de base de la carte (ex: Dracaufeu = 50€)
-- **Prix variante** : `cardId` + `variantId` renseignés — prix spécifique à la variante (ex: Dracaufeu Holo = 500€)
+**`PRICEHISTORY`** — Historique d'une entrée `CARDPRICE` : un point par jour (`cardPriceId` + `recordedOn`), ce qui permet d'afficher l'évolution du prix.
 
-Cela permet de comparer les prix entre plateformes et d'alimenter l'estimation de prix de la carte.
+**`COLLECTLOG`** — Trace de chaque tentative de collecte des prix (succès, erreur, ignorée, servie par le cache).
 
-**`PRICEHISTORY`** — Historique des valeurs prises par une entrée `CARDPRICE` dans le temps. Chaque mise à jour de prix crée une nouvelle ligne (`cardPriceId` + `recordedAt`), ce qui permet d'afficher l'évolution du prix dans le temps.
+Ces trois tables sont écrites par le microservice TCG et lues par le backend : voir « Prix : contrat d'interface » dans `schema-sql.md`.
 
 ---
 
@@ -144,7 +142,7 @@ Le champ `metadata` stocke le contexte de l'action (ex: les valeurs avant/après
 
 ## Règle transversale — cardId / variantId
 
-Une règle s'applique de manière uniforme sur toutes les tables qui référencent des cartes (`PRICEHISTORY`, `CARDENTRY`, `GRADINGRESULT`, `WISHLIST`) :
+Une règle s'applique de manière uniforme sur les tables `CARDENTRY`, `GRADINGRESULT` et `WISHLIST` (`CARDPRICE` fait exception : sa variante est obligatoire) :
 
 | Champ | Obligatoire | Description |
 |-------|-------------|-------------|
