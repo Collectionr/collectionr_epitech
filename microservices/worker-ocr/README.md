@@ -206,26 +206,34 @@ Dans un second, le script :
 python -m scripts.enqueue_jobs --count 5 --failures 2
 ```
 
-```text
-queued      job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-…
-processing  job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-error       job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-…
-  #  status      duration  error
-  1  error              -  INFERENCE_FAILED
-  2  error              -  INFERENCE_FAILED
-  3  done            1 ms  -
-  4  done            1 ms  -
-  5  done            1 ms  -
+Le script écrit ses logs comme le worker : une ligne JSON par événement sur stdout, au niveau
+`LOG_LEVEL` (voir « Logs »). Le début de chaque ligne (`time`, `level`, `service`, `logger`) est
+retiré ici :
 
-expected outcome for every job: yes
-processed in FIFO order:        yes
-images kept only for a retry:   yes
+```text
+"msg": "Job queued", "job_id": "131235be-…", "number": 1, "total": 5
+…
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "processing", "error_code": null
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "error", "error_code": "INFERENCE_FAILED"
+…
+"msg": "Job outcome", "job_id": "131235be-…", "number": 1, "status": "error", "duration_ms": null, "error_code": "INFERENCE_FAILED", "outcome_as_expected": true, "image_as_expected": true
+…
+"msg": "Job outcome", "job_id": "c0ffee00-…", "number": 5, "status": "done", "duration_ms": 1, "error_code": null, "outcome_as_expected": true, "image_as_expected": true
+"msg": "Jobs checked", "outcomes_as_expected": true, "fifo_order": true, "images_as_expected": true
 ```
 
-La dernière ligne vérifie la règle sur les images : supprimées par le worker, sauf celles des jobs
-en échec réessayable (ici les deux `INFERENCE_FAILED`), qu'il doit garder.
+| Message | Niveau | Champs |
+| --- | --- | --- |
+| `Job queued` | info | `job_id`, `number`, `total` |
+| `Job status received` | info | `job_id`, `number`, `total`, `status`, `error_code` |
+| `Job outcome` | info, error si le job ne finit pas comme attendu | `job_id`, `number`, `status` (`null` : le worker n'a pas répondu), `duration_ms`, `error_code`, `outcome_as_expected`, `image_as_expected` |
+| `Jobs checked` | info, error si une vérification échoue | `outcomes_as_expected`, `fifo_order`, `images_as_expected` |
+| `Invalid event ignored` | warn | `entry_id` |
+| `Redis unreachable` | error | `error_type` |
+
+`Jobs checked` est la dernière ligne : chaque job a fini comme attendu, ils ont été traités dans
+l'ordre, et la règle sur les images est respectée (supprimées par le worker, sauf celles des jobs
+en échec réessayable, ici les deux `INFERENCE_FAILED`, qu'il doit garder).
 
 | Option | Rôle |
 | --- | --- |
