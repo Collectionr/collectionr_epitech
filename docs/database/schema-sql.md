@@ -85,10 +85,14 @@ erDiagram
     SESSION {
         uuid id PK
         uuid userId FK
-        string refreshToken
-        string ipAddress
+        uuid familyId
+        string refreshTokenHash
+        string ipAddress "nullable"
         boolean isRevoked
+        datetime rotatedAt "nullable"
+        datetime createdAt
         datetime expiresAt
+        datetime absoluteExpiresAt
     }
 
     SET {
