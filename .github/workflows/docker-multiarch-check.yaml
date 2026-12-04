@@ -1,0 +1,36 @@
+name: Docker Multiarch Check
+
+# Vérifie que l'image du Microservice TCG se construit en amd64 ET en arm64 (Mac Apple Silicon),
+# sans la publier. Lancé seulement quand une PR touche son Dockerfile ou le workflow multi-architecture :
+# l'émulation ARM (QEMU) est lente, inutile de la payer sur les autres PR.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - dev
+      - main
+    paths:
+      - 'microservices/tcg/Dockerfile'
+      - 'microservices/tcg/requirements.txt'
+      - '.github/workflows/_docker-multiarch.yaml'
+      - '.github/workflows/docker-multiarch-check.yaml'
+
+# Le workflow appelé déclare "packages: write" (utile seulement pour publier) : l'appelant doit l'accorder,
+# même si rien n'est publié ici (push_image: false).
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tcg:
+    if: github.event.pull_request.draft == false
+    uses: ./.github/workflows/_docker-multiarch.yaml
+    with:
+      image_name: collectionr-tcg
+      context: microservices/tcg
+      dockerfile: microservices/tcg/Dockerfile
+      push_image: false
