@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
@@ -9,12 +10,31 @@ import type { ApiRequestOptions } from '@shared/services';
 
 type RegisterHandler = (options: ApiRequestOptions | undefined) => Promise<unknown>;
 
-/** Visiteur anonyme (aucun jeton) sur l'inscription, avec le back simulé de `/auth/register`. */
-function renderSignupPage(register: RegisterHandler = async () => TEST_USER) {
+/**
+ * Visiteur anonyme (aucun jeton) sur l'inscription, avec le back simulé de `/auth/register`.
+ * `strict` rend la page sous `<StrictMode>`, qui joue deux fois chaque effet au montage.
+ */
+function renderSignupPage(
+  register: RegisterHandler = async () => TEST_USER,
+  { strict = false }: { strict?: boolean } = {},
+) {
   const harness = createAuthHarness({ '/auth/register': register });
   const router = createMemoryRouter(appRoutes, { initialEntries: ['/inscription'] });
-  render(<RouterProvider router={router} />, { wrapper: harness.wrapper });
+  const page = <RouterProvider router={router} />;
+  render(strict ? <StrictMode>{page}</StrictMode> : page, { wrapper: harness.wrapper });
   return { harness, router };
+}
+
+/** Back qui garde l'inscription en attente jusqu'à l'appel de `respond`. */
+function pendingRegister() {
+  let respond: () => void = () => {
+    throw new Error('Inscription non envoyée');
+  };
+  const register: RegisterHandler = () =>
+    new Promise((resolve) => {
+      respond = () => resolve(TEST_USER);
+    });
+  return { register, respond: () => respond() };
 }
 
 function conflict(message: string): ApiError {
@@ -132,15 +152,8 @@ describe('SignupPage', () => {
   });
 
   it('passe le bouton en chargement pendant l’appel réseau et désactive le retour', async () => {
-    let respond: () => void = () => {
-      throw new Error('Inscription non envoyée');
-    };
-    renderSignupPage(
-      () =>
-        new Promise((resolve) => {
-          respond = () => resolve(TEST_USER);
-        }),
-    );
+    const { register, respond } = pendingRegister();
+    renderSignupPage(register);
     await completeIdentity();
     completeSecurity();
 
@@ -153,6 +166,22 @@ describe('SignupPage', () => {
     );
     act(() => respond());
     expect(await screen.findByRole('heading', { level: 1, name: 'Connexion' })).toBeDefined();
+  });
+
+  it('n’envoie qu’une inscription si l’on clique de nouveau pendant le chargement', async () => {
+    const { register, respond } = pendingRegister();
+    const { harness } = renderSignupPage(register);
+    await completeIdentity();
+    completeSecurity();
+    await submitSecurity();
+    await waitFor(() => expect(createButton().getAttribute('aria-busy')).toBe('true'));
+
+    await submitSecurity();
+
+    expect(harness.client.request).toHaveBeenCalledTimes(1);
+    act(() => respond());
+    expect(await screen.findByRole('heading', { level: 1, name: 'Connexion' })).toBeDefined();
+    expect(harness.client.request).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -260,5 +289,40 @@ describe('SignupPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
 
     expect(screen.getByRole('alert').textContent).toBe('');
+  });
+
+  describe('focus en mode strict de React', () => {
+    it('ne place pas le focus sur le titre au premier affichage', async () => {
+      renderSignupPage(undefined, { strict: true });
+
+      await screen.findByLabelText(/Pseudo/);
+
+      expect(document.activeElement).not.toBe(title());
+    });
+
+    it('place le focus sur le titre à chaque changement d’étape', async () => {
+      renderSignupPage(undefined, { strict: true });
+
+      await completeIdentity();
+      expect(currentStep()).toBe('Sécurité');
+      expect(document.activeElement).toBe(title());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+      expect(currentStep()).toBe('Identité');
+      expect(document.activeElement).toBe(title());
+    });
+
+    it('place le focus sur le pseudo au retour sur un pseudo déjà pris', async () => {
+      renderSignupPage(() => Promise.reject(conflict('Username is already taken')), {
+        strict: true,
+      });
+      await completeIdentity();
+      completeSecurity();
+
+      await submitSecurity();
+
+      await waitFor(() => expect(currentStep()).toBe('Identité'));
+      expect(document.activeElement).toBe(field(/Pseudo/));
+    });
   });
 });

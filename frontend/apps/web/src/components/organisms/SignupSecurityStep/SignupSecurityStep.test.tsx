@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { PASSWORD_STRENGTH_LABELS } from '@shared/validation';
+
 import { SignupSecurityStep } from './SignupSecurityStep';
 import type { SignupSecurityStepProps } from './SignupSecurityStep';
 
@@ -44,6 +46,29 @@ function form(): HTMLFormElement {
     throw new Error('Bouton hors formulaire');
   }
   return element;
+}
+
+/**
+ * Jauge et libellé de PasswordStrength sont masqués aux lecteurs d'écran (`aria-hidden`) : lus dans
+ * le DOM, comme dans les tests de PasswordStrength. La jauge porte son niveau en `aria-valuenow`
+ * (tiers remplis, de 0 à 3).
+ */
+function strengthGauge(container: HTMLElement): HTMLElement {
+  const gauge = container.querySelector<HTMLElement>('[role="progressbar"]');
+  if (!gauge) {
+    throw new Error('Jauge de robustesse non rendue');
+  }
+  return gauge;
+}
+
+/**
+ * Les trois libellés sont toujours rendus, seul le niveau courant sans la classe `invisible`.
+ * Recherche par libellé : les couches du Button suivent le même principe de grille.
+ */
+function visibleStrengthLabels(): string[] {
+  return Object.values(PASSWORD_STRENGTH_LABELS).filter(
+    (label) => screen.getByText(label).closest('.invisible') === null,
+  );
 }
 
 function type(input: HTMLInputElement, value: string) {
@@ -91,15 +116,33 @@ describe('SignupSecurityStep', () => {
       expect(form().noValidate).toBe(true);
     });
 
-    it('affiche la robustesse du mot de passe à chaque frappe', () => {
+    it('annonce la robustesse du mot de passe aux lecteurs d’écran à chaque frappe', () => {
       renderStep();
-      expect(screen.queryByText('Robustesse du mot de passe : Faible')).toBeNull();
+      expect(screen.queryByText(/^Robustesse du mot de passe/)).toBeNull();
 
       type(passwordInput(), 'pika');
       expect(screen.getByText('Robustesse du mot de passe : Faible')).toBeDefined();
 
       type(passwordInput(), 'pikachu25');
       expect(screen.getByText('Robustesse du mot de passe : Correct')).toBeDefined();
+    });
+
+    it('affiche la jauge et le libellé de robustesse à chaque frappe', () => {
+      const { container } = renderStep();
+      expect(strengthGauge(container).getAttribute('aria-valuenow')).toBe('0');
+      expect(visibleStrengthLabels()).toEqual([]);
+
+      type(passwordInput(), 'pika');
+      expect(strengthGauge(container).getAttribute('aria-valuenow')).toBe('1');
+      expect(visibleStrengthLabels()).toEqual(['Faible']);
+
+      type(passwordInput(), 'pikachu25');
+      expect(strengthGauge(container).getAttribute('aria-valuenow')).toBe('2');
+      expect(visibleStrengthLabels()).toEqual(['Correct']);
+
+      type(passwordInput(), 'Pikachu-2026');
+      expect(strengthGauge(container).getAttribute('aria-valuenow')).toBe('3');
+      expect(visibleStrengthLabels()).toEqual(['Solide']);
     });
 
     it('relie la référence reçue au titre, focalisable par programme seulement', () => {
