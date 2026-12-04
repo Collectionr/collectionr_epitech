@@ -20,8 +20,13 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: web
     spec:
+      # N'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
         runAsUser: 101
         runAsGroup: 101
       containers:
@@ -33,6 +38,9 @@ spec:
               containerPort: 8080
           securityContext:
             allowPrivilegeEscalation: false
+            # Aucun droit Linux supplémentaire (port > 1024, aucun changement de propriétaire).
+            capabilities:
+              drop: ["ALL"]
           readinessProbe:
             httpGet:
               path: /healthz

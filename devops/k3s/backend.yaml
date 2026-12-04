@@ -20,8 +20,13 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: api
     spec:
+      # N'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
@@ -34,6 +39,9 @@ spec:
               containerPort: 3000
           securityContext:
             allowPrivilegeEscalation: false
+            # Aucun droit Linux supplémentaire (port > 1024, aucun changement de propriétaire).
+            capabilities:
+              drop: ["ALL"]
           # Réglages non secrets : ConfigMap backend-config (devops/k3s/backend-config.yaml).
           envFrom:
             - configMapRef:

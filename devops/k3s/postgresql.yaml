@@ -22,12 +22,23 @@ spec:
         app.kubernetes.io/managed-by: kubectl
         app.kubernetes.io/component: database
     spec:
+      # PostgreSQL n'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgresql
           image: postgres:16
           ports:
             - containerPort: 5432
               name: postgresql
+          # Écart justifié (baseline S01) : l'image officielle démarre en root pour préparer le dossier de
+          # données, puis passe sur l'utilisateur "postgres" ; elle garde donc ses droits Linux par défaut.
+          # Elle n'a en revanche jamais besoin d'en gagner de nouveaux en cours de route.
+          securityContext:
+            allowPrivilegeEscalation: false
           env:
             - name: POSTGRES_USER
               valueFrom:
@@ -48,6 +59,26 @@ spec:
             - name: postgresql-data
               mountPath: /var/lib/postgresql/data
               subPath: postgres
+          # Prêt quand PostgreSQL accepte les connexions : le Backend et le TCG ne lui envoient rien avant.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # Redémarré seulement s'il ne répond plus pendant 2 minutes (6 essais x 20 s) : un démarrage lent
+          # (premier lancement, récupération après arrêt brutal du PC) n'est pas interrompu.
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
   volumeClaimTemplates:
     - metadata:
         name: postgresql-data
