@@ -34,3 +34,10 @@ export const OCR_CONFIDENCE_LOW = 0.5;
  * backend deletes the result file after reading it.
  */
 export const OCR_ORPHAN_IMAGE_GRACE_MS = 300_000;
+
+/**
+ * How long the backend remembers a job (who asked for it, its state): the link job -> user is held
+ * by the backend alone (contract §1). It outlives the scan itself so that its outcome can still be
+ * read, then expires by itself.
+ */
+export const OCR_JOB_RECORD_TTL_MS = 3_600_000;
