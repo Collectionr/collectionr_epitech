@@ -39,9 +39,27 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: queue
     spec:
+      # Redis n'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        # L'image est prévue pour démarrer directement avec son utilisateur "redis" (uid 999, gid 1000) :
+        # son entrypoint ne fait son chown que s'il démarre en root.
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        # /data (volume persistant) reste accessible en écriture.
+        fsGroup: 1000
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: redis:7.4-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Aucun droit Linux supplémentaire (port 6379 > 1024).
+            capabilities:
+              drop: ["ALL"]
           args:
             - "--requirepass"
             - "$(REDIS_PASSWORD)"
