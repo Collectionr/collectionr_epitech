@@ -55,7 +55,7 @@ jobs:
 
       - name: Create ephemeral k3d cluster
         run: |
-          k3d cluster create ci-test --wait
+          k3d cluster create ci-test --wait -p "80:80@loadbalancer"
           kubectl cluster-info
 
       - name: Validate manifests (clients & server dry-run)
@@ -112,12 +112,40 @@ jobs:
               nc -zv -w 5 redis-ocr.development.svc.cluster.local 6379
               nc -zv -w 5 redis-tcg.development.svc.cluster.local 6379
             '
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Backend image (with GHA cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          load: true
+          tags: collectionr-backend:dev
+          cache-from: type=gha,scope=infra-ci-backend
+          cache-to: type=gha,mode=max,scope=infra-ci-backend
+
+      - name: Import Backend image into k3d cluster
+        run: |
+          k3d image import collectionr-backend:dev -c ci-test
+
+      - name: Create ephemeral Backend secret
+        run: |
+          kubectl create secret generic backend-credentials -n development \
+            --from-literal=JWT_SECRET="$(openssl rand -hex 32)"
+
+      - name: Test deploy.sh --light on cluster
+        run: |
+          kubectl config rename-context k3d-ci-test collectionr
+          ./devops/scripts/deploy.sh --light
+          ./devops/scripts/deploy.sh --status
 
       - name: Dump cluster diagnostics on failure
         if: failure()
         run: |
-          kubectl get all,pvc,events -n development --sort-by='.lastTimestamp' || true
+          kubectl get all,pvc,ingress,events -n development --sort-by='.lastTimestamp' || true
           kubectl describe pods -n development || true
+          kubectl logs -n development deploy/backend --tail=50 || true
+          kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik || true
 
       - name: Destroy k3d cluster
         if: always()
