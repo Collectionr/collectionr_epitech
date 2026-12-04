@@ -369,7 +369,13 @@ model CardEntry {
   @@map("card_entries")
 }
 
-/// Latest known price of one printing, for one marketplace, one language and either a raw condition or a
+/// Market a price comes from, as PokeTrace splits them: United States (USD) or Europe (EUR).
+enum PriceMarket {
+  US
+  EU
+}
+
+/// Latest known price of one printing, for one market and marketplace, one language and either a raw condition or a
 /// grade (COLLR-799, ADR-019). Price interface contract: written only by the TCG workers with raw UPSERTs,
 /// read by the backend. The conflict target is the `card_prices_identity_key` index.
 /// Exactly one of the two is filled, enforced by a CHECK written by hand in the migration:
@@ -383,9 +389,12 @@ model CardPrice {
   variantId      String         @db.Uuid
   /// Provider the price was collected from, lower case (poketrace).
   source         String
-  /// Market the provider took it from, lower case (cardmarket, cardmarket_unsold, tcgplayer, ebay…).
+  /// US and European prices of a card are two different prices: part of the identity.
+  market         PriceMarket
+  /// Marketplace the provider took it from, lower case (cardmarket, cardmarket_unsold, tcgplayer, ebay…).
   marketplace    String
-  /// Language of the physical card, as in card_entries.
+  /// Language of the physical card, as in card_entries. Independent of the market: French eBay sales
+  /// belong to the US market at PokeTrace.
   language       CardLanguage
   /// Raw condition. NULL for a graded price.
   condition      CardCondition?
@@ -393,8 +402,9 @@ model CardPrice {
   gradingCompany String?
   /// Grade given by that company, as in card_entries.gradingNote. NULL for a raw price.
   grade          Decimal?       @db.Decimal(3, 1)
-  /// Always EUR (CHECK): the workers convert before writing.
-  currency       String         @default("EUR")
+  /// Currency of the market, as the provider gives it: USD for US, EUR for EU (CHECK). Never converted
+  /// before writing, hence no default.
+  currency       String
   /// Reference price (the average of the source).
   price          Decimal        @db.Decimal(10, 2)
   /// The fields below are NULL when the source does not provide them.
@@ -404,6 +414,10 @@ model CardPrice {
   median3d       Decimal?       @db.Decimal(10, 2)
   median7d       Decimal?       @db.Decimal(10, 2)
   median30d      Decimal?       @db.Decimal(10, 2)
+  /// Rolling averages of the source (Cardmarket trend figures).
+  avg1d          Decimal?       @db.Decimal(10, 2)
+  avg7d          Decimal?       @db.Decimal(10, 2)
+  avg30d         Decimal?       @db.Decimal(10, 2)
   /// Page of the card on the marketplace.
   url            String?
   /// When the worker collected this value: what the backend shows as the date of the price.
@@ -415,15 +429,15 @@ model CardPrice {
   /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.
   updatedAt      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
 
-  @@unique([variantId, source, marketplace, language, condition, gradingCompany, grade], map: "card_prices_identity_key")
+  @@unique([variantId, source, market, marketplace, language, condition, gradingCompany, grade], map: "card_prices_identity_key")
   @@index([cardId, variantId])
   @@map("card_prices")
 }
 
 /// One point per day of a price of `card_prices` (COLLR-799, ADR-019): what the curves and the prediction
 /// read. Price interface contract: UPSERT on `(cardPriceId, recordedOn)`, so a replay the same day updates
-/// the point instead of adding one. The identity of the price (printing, source, language, condition or
-/// grade) and its currency are those of the parent row.
+/// the point instead of adding one. The identity of the price (printing, source, market, language,
+/// condition or grade) and its currency are those of the parent row.
 model PriceHistory {
   cardPriceId String    @db.Uuid
   /// Day the value is for, in UTC (the date of the source for an imported history).
@@ -435,6 +449,9 @@ model PriceHistory {
   median3d    Decimal?  @db.Decimal(10, 2)
   median7d    Decimal?  @db.Decimal(10, 2)
   median30d   Decimal?  @db.Decimal(10, 2)
+  avg1d       Decimal?  @db.Decimal(10, 2)
+  avg7d       Decimal?  @db.Decimal(10, 2)
+  avg30d      Decimal?  @db.Decimal(10, 2)
   cardPrice   CardPrice @relation(fields: [cardPriceId], references: [id], onDelete: Restrict)
   createdAt   DateTime  @default(now()) @db.Timestamptz(6)
   /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.

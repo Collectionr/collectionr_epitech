@@ -46,12 +46,6 @@ describe('add_card_prices migration', () => {
   });
 
   describe('upsert keys', () => {
-    it('identifies a price by printing, source, marketplace, language, condition and grade', () => {
-      expect(sql).toContain(
-        'CREATE UNIQUE INDEX "card_prices_identity_key" ON "card_prices"("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade") NULLS NOT DISTINCT;',
-      );
-    });
-
     it('keeps one history point per price and per day', () => {
       expect(sql).toContain(
         'CONSTRAINT "price_history_pkey" PRIMARY KEY ("cardPriceId","recordedOn")',
@@ -97,10 +91,37 @@ describe('add_card_prices migration', () => {
     'card_prices_marketplace_format',
     'card_prices_gradingCompany_format',
     'card_prices_grade_scale',
-    'card_prices_currency_eur',
     'card_prices_price_positive',
     'price_history_price_positive',
   ])('has the hand written constraint %s', (constraint) => {
     expect(sql).toContain(`ADD CONSTRAINT "${constraint}" CHECK`);
+  });
+});
+
+describe('keep_native_price_currency migration', () => {
+  const sql = readMigration('20261204140000_keep_native_price_currency');
+
+  it('identifies a price by printing, source, market, marketplace, language, condition and grade', () => {
+    expect(sql).toContain('DROP INDEX "card_prices_identity_key";');
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "card_prices_identity_key" ON "card_prices"("variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany", "grade") NULLS NOT DISTINCT;',
+    );
+  });
+
+  it('keeps the currency of the market instead of forcing euros', () => {
+    expect(enumValues(sql, 'PriceMarket')).toEqual(['US', 'EU']);
+    expect(sql).toContain('ALTER COLUMN "currency" DROP DEFAULT');
+    expect(sql).toContain('DROP CONSTRAINT "card_prices_currency_eur"');
+    expect(sql).toContain(
+      `("market" = 'US' AND "currency" = 'USD') OR ("market" = 'EU' AND "currency" = 'EUR')`,
+    );
+  });
+
+  it.each(['card_prices', 'price_history'])('adds the rolling averages to %s', (table) => {
+    const alter = new RegExp(`ALTER TABLE "${table}" ADD[^;]*;`).exec(sql)?.[0] ?? '';
+
+    for (const column of ['avg1d', 'avg7d', 'avg30d']) {
+      expect(alter).toContain(`"${column}" DECIMAL(10,2)`);
+    }
   });
 });
