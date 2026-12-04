@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@fastify/helmet": "^13.1.0",
+    "@fastify/multipart": "^9.4.0",
     "@fastify/static": "^9.3.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
@@ -54,6 +55,7 @@
     "prisma": "^7.10.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "sharp": "^0.34.5",
     "validator": "^13.15.35"
   },
   "devDependencies": {
