@@ -217,6 +217,19 @@ Droit à l'effacement (RGPD Art. 17, S04 §7 : « délai maximum de 30 jours »)
 - **Validé contre PostgreSQL 16** *(2026-11-22, conteneur jetable, supprimé ensuite)* : `migrate deploy` depuis une base vide (12 migrations), `migrate status` à jour, `migrate diff` migrations ↔ schéma vide, colonne `deletedAt` nullable, `isAnonymized` `NOT NULL DEFAULT false`, `CHECK` et index présents ; suite de contrat `AuthPorts` (30 tests, dont l'effacement) et `AccountErasure.integration-spec.ts` (demande → audit → anonymisation, cascades, email retiré de l'audit, `CHECK` refusant un compte anonymisé sans demande, email et pseudo libérés) ; deux exécutions de suite sur la même base, sans dépendance à l'état laissé par la précédente.
 - **Commande vérifiée dans l'image du Backend** *(2026-11-27, PostgreSQL 16 jetable)* : `npm run purge:accounts` anonymise le compte dont `deletedAt` est passé, laisse celui à venir et celui désactivé par un admin ; second passage sans effet (code 0) ; base injoignable → code 1. Suites d'intégration rejouées (35 auth/effacement, 65 collection/sécurité).
 
+## ADR-019 — Réception d'un scan : image réencodée, volume partagé, file Redis, nettoyage de secours (COLLR-420)
+
+`POST /api/v1/scan` (multipart, un seul fichier `image`, `JwtAuthGuard`) répond `202 { jobId, status: "pending", expiresAt }`. Suite du contrat OCR (COLLR-622, `docs/AI/workflow/contrat-backend-worker-ocr.md`).
+
+- **Dépendances ajoutées** : `@fastify/multipart` (enregistré dans `configureApp()`, limites posées à la lecture) et `sharp` (libvips, binaires précompilés ; vérifié dans l'image Docker).
+- **L'image est toujours décodée puis réécrite en JPEG** : orientation EXIF appliquée, côté long ramené à 2048 px, **métadonnées supprimées** (dont la position GPS, S04). Le format est lu sur les premiers octets (JPEG/PNG/WebP) : nom et type envoyés par le client sont ignorés, et rien d'autre n'atteint le décodeur.
+- **Refus** : 413 au-delà de 10 Mo (CDC §4.3), 415 autre format, 422 illisible, plus de 50 MP, petit côté < 480 px ou trop floue (CDC §3.4.1). **Seuil de netteté provisoire** (`SCAN_IMAGE_MIN_SHARPNESS = 60`, variance du Laplacien par tuiles, 90e centile) : mesuré sur 4 images de cartes TCGdex floutées artificiellement (nettes : 3900 à 10000 ; flou gaussien σ=2 : 200 à 400 ; σ=3 : 40 à 90). **À recaler sur de vraies photos.**
+- **Ordre** : écriture de l'image, puis `MULTI` Redis (hash `ocr:job:<jobId>` avec le propriétaire, TTL 1 h, et `XADD ocr:jobs`). Échec → dossier supprimé, 503 générique. Le Redis du Backend (`REDIS_URL`) est le Redis OCR dans K3s : pas de seconde connexion.
+- **Quota** : `RedisRateLimitGuard` d'`auth`, par utilisateur (`SCAN_RATE_LIMIT` = 20 par `SCAN_RATE_LIMIT_WINDOW_SECONDS` = 60), refus 503 sans Redis.
+- **Permissions du volume** : dossiers créés en `0770`, image en `0640` ; le worker doit tourner avec le même groupe (`fsGroup`, COLLR-749).
+- **Nettoyage de secours** (contrat §7, requis par COLLR-922) : dans le Backend, toutes les 60 s, tout `jobs/<uuid>/` dont la dernière écriture dépasse échéance + 5 min est supprimé. `devops/README.md` évoque un CronJob : à confirmer avec DevOps.
+- **Reste, hors COLLR-420** (COLLR-421) : lecture de `ocr:events`, réessais (`attempt` 2), suppression immédiate du dossier sur échec définitif (aujourd'hui rattrapée par le nettoyage), lecture de `result.json`.
+
 ## Couches et responsabilités
 
 | Couche | Rôle | Interdit |

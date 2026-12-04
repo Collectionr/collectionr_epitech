@@ -76,7 +76,7 @@ Sur une erreur (`error`), il n'y a pas de `result.json` : le worker publie l'év
 
 ## 3. Redis OCR
 
-> **Proposition, à confirmer par un test réel.** Les noms ci-dessous sont des exemples, pas des valeurs figées.
+> **Noms `ocr:jobs`, `ocr:events` et champ `payload` essayés de bout en bout** entre le backend (COLLR-420) et le Worker OCR avec son moteur factice, le 2026-12-04. Reste à valider avec l'équipe Data/IA.
 
 Deux files sont proposées dans le Redis OCR dédié (`devops/k3s/redis-ocr.yaml`) :
 
@@ -299,5 +299,10 @@ Hors périmètre de ce contrat (tickets COLLR-420 et COLLR-623), mais le contrat
 | Classe de confiance | `domain/rules/ClassifyOcrResult.ts` |
 | Types (job, résultat, fichier résultat, événement) | `domain/entities/OcrMessages.ts` |
 | Lecture/écriture validée des trois documents | `application/codecs/OcrMessageCodec.ts` (+ DTO dans `application/dtos/`) |
+| Réception de la photo (`POST /api/v1/scan`) | `interface/controllers/ScanController.ts`, `application/use-cases/SubmitScanUseCase.ts` |
+| Contrôle et préparation de l'image (JPEG remis au worker, sans métadonnées) | `domain/rules/ScanImagePolicy.ts`, `infrastructure/services/SharpScanImageProcessor.ts` |
+| Dépôt dans le Shared Volume | `infrastructure/storage/SharedVolumeScanImageStore.ts` |
+| Publication du job et lien `job_id` → utilisateur (hash Redis `ocr:job:{job_id}`, 1 h) | `infrastructure/queue/RedisOcrJobQueue.ts` |
+| Nettoyage de secours du volume (toutes les minutes) | `application/use-cases/CleanupOrphanOcrJobsUseCase.ts` |
 
 `serializeOcrEventMessage` et `serializeOcrResultFile` écrivent un document comme le fait un worker : ils servent de **doublure du Worker OCR** aux tests du backend (COLLR-623).
