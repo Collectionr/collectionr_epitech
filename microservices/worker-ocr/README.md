@@ -425,7 +425,9 @@ graphique, les bibliothèques de `requirements-qwen.txt` et les photos, qui ne s
 WORKER_OCR_REFERENCE_CARDS=<dossier des photos> pytest -m model -s
 ```
 
-`-s` affiche le détail carte par carte. Les tests échouent si le worker lit moins bien qu'ici (une
+`-s` affiche le détail, au format des logs du worker : une ligne JSON par carte
+(`Reference card read`, en `warn` quand la carte n'est pas identifiée), puis une ligne pour les
+scores (`Reference cards scored`). Les tests échouent si le worker lit moins bien qu'ici (une
 carte de marge), s'il rend un code d'extension faux, ou si une image sans carte et un fichier abîmé
 ne donnent pas `NO_CARD_DETECTED` et `IMAGE_UNREADABLE`.
 

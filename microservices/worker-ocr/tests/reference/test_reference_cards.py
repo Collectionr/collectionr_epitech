@@ -8,8 +8,9 @@ libraries of requirements-qwen.txt:
 
 Every annotated card of Models/Qwen_OCR/ground_truth.json goes the way of a real
 scan: its picture in the shared volume, its job in the queue, the worker, then the
-result file. What is read is compared with the answers, and printed next to what
-the evaluation of the model measured on the same cards (COLLR-534).
+result file. What is read is compared with the answers, and logged next to what
+the evaluation of the model measured on the same cards (COLLR-534): one JSON line
+per card, then one for the scores, on stdout (`-s` shows them).
 
 The worker is not asked to match the evaluation on every field. Its prompt gave as
 examples the set code of 12 of the 15 cards and the number of 2 of them, and the
@@ -18,11 +19,14 @@ of them (app/inference/prompt.py), so its figures are lower and say what is read
 """
 
 import json
+import logging
 import os
 import re
 import shutil
 import statistics
+import sys
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +34,7 @@ from pathlib import Path
 import fakeredis
 import pytest
 
+from app.core.json_logging import JsonFormatter
 from app.inference.engine import InferenceEngine
 from app.inference.factory import create_engine
 from app.jobs.contract import (
@@ -41,6 +46,8 @@ from app.jobs.contract import (
 )
 from app.jobs.models import CardResult, Event, ImageMimeType, Job
 from tests.conftest import EVENTS_STREAM, build_consumer, build_settings, entries_of
+
+logger = logging.getLogger("tests.reference")
 
 REFERENCE_CARDS_VARIABLE = "WORKER_OCR_REFERENCE_CARDS"
 GROUND_TRUTH = Path(__file__).resolve().parents[2] / "Models/Qwen_OCR/ground_truth.json"
@@ -166,59 +173,81 @@ def same(read: str | None, expected: str | None, field: str) -> bool:
 
 
 def report(scans: list[Scan], answers: Answers) -> Scores:
-    """Prints what was read next to what the evaluation measured."""
+    """Logs what was read of each card, then the scores next to the evaluation's."""
     right = dict.fromkeys(FIELDS, 0)
     annotated = dict.fromkeys(FIELDS, 0)
     made_up = unreadable = identified = 0
-    print()
-    print(f"{'picture':<24} {'ms':>5} {'conf.':>6}  read (expected, when different)")
     for card in scans:
         assert card.result is not None, card.picture
         expected = answers[card.picture]
-        cells = []
+        read: dict[str, str | None] = {
+            field: getattr(card.result, field) for field in FIELDS
+        }
         for field in FIELDS:
-            read: str | None = getattr(card.result, field)
             if expected[field] is None:
                 # Really unreadable on the picture: anything read there is made up.
                 unreadable += 1
-                made_up += read is not None
-                cells.append(str(read) if read is None else f"{read} (expected null)")
+                made_up += read[field] is not None
                 continue
             annotated[field] += 1
-            correct = same(read, expected[field], field)
-            right[field] += correct
-            cells.append(
-                str(read) if correct else f"{read} (expected {expected[field]})"
-            )
-        identified += all(
-            same(getattr(card.result, field), expected[field], field)
-            for field in IDENTIFYING_FIELDS
+            right[field] += same(read[field], expected[field], field)
+        card_identified = all(
+            same(read[field], expected[field], field) for field in IDENTIFYING_FIELDS
         )
-        print(
-            f"{card.picture:<24} {card.result.processing_ms:>5}"
-            f" {card.result.confidence:>6.3f}  {' | '.join(cells)}"
-            f" | {card.result.language}"
+        identified += card_identified
+        logger.log(
+            logging.INFO if card_identified else logging.WARNING,
+            "Reference card read",
+            extra={
+                "picture": card.picture,
+                "duration_ms": card.result.processing_ms,
+                "confidence": card.result.confidence,
+                "identified": card_identified,
+                "read": {**read, "language": card.result.language},
+                "expected": expected,
+            },
         )
 
     durations = [card.result.processing_ms for card in scans if card.result]
     versions = {card.result.model_version for card in scans if card.result}
-    print()
-    print("field        worker   evaluation")
-    for field in FIELDS:
-        print(
-            f"{field:<11}  {right[field]:>2}/{annotated[field]:<2}    "
-            f"{EVALUATION[field]:.1%}"
-        )
-    print(
-        f"identified   {identified:>2}/{len(scans):<2}    {EVALUATION_IDENTIFIED:.1%}"
+    logger.info(
+        "Reference cards scored",
+        extra={
+            "model_version": ", ".join(sorted(versions)),
+            "cards": len(scans),
+            "identified": identified,
+            # Fields read right, out of the fields annotated.
+            "right": right,
+            "annotated": annotated,
+            # Fields filled although they cannot be read on the card.
+            "made_up": made_up,
+            "unreadable": unreadable,
+            "median_duration_ms": round(statistics.median(durations)),
+            # Shares measured by the evaluation of the model, on the same cards.
+            "evaluation": {
+                field: round(share, 3)
+                for field, share in {
+                    **EVALUATION,
+                    "identified": EVALUATION_IDENTIFIED,
+                }.items()
+            },
+        },
     )
-    print(f"made up      {made_up:>2}/{unreadable:<2}    (unreadable on the card)")
-    print(f"inference    median {statistics.median(durations):.0f} ms")
-    print(f"model        {', '.join(sorted(versions))}")
     return Scores(
         right={field: right[field] / annotated[field] for field in FIELDS},
         identified=identified / len(scans),
     )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def json_logs() -> Iterator[None]:
+    """The report is written as the worker writes its logs: JSON lines on stdout."""
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter())
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    yield
+    logger.removeHandler(handler)
 
 
 @pytest.fixture(scope="module")
