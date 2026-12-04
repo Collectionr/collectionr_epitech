@@ -24,6 +24,18 @@ class ModelUnavailableError(InferenceError):
     """The model cannot run right now (not loaded, not enough GPU memory)."""
 
 
+class ModelLoadError(Exception):
+    """The model cannot be loaded: the worker does not start without it.
+
+    `reason` is a fixed text chosen by the engine, safe to log. The library error
+    behind it, when there is one, is the `__cause__`: only its type is logged.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class CardReading:
     """What a model read off a card. A field it could not read stays None: no guess."""
@@ -50,7 +62,10 @@ class InferenceEngine(Protocol):
         ...
 
     def load(self) -> None:
-        """Loads the model in memory. Called once, when the worker starts."""
+        """Loads the model in memory. Called once, when the worker starts.
+
+        Raises ModelLoadError if the model cannot be loaded.
+        """
         ...
 
     def predict(self, image: Path) -> CardReading:

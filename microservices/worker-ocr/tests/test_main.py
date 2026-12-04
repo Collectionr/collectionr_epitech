@@ -1,6 +1,7 @@
 import json
 import logging
 import signal
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType
@@ -10,8 +11,9 @@ from redis import Redis
 
 from app import main as main_module
 from app.core.config import Settings, get_settings
+from app.inference.engine import ModelLoadError
 from app.jobs.consumer import JobConsumer
-from tests.conftest import JOBS_STREAM, REDIS_URL, build_worker
+from tests.conftest import JOBS_STREAM, REDIS_URL, ScriptedEngine, build_worker
 
 SignalHandler = Callable[[int, FrameType | None], None]
 
@@ -136,6 +138,88 @@ def test_a_shared_directory_that_does_not_exist_stops_the_worker(
     [entry] = [json.loads(line) for line in output.out.splitlines()]
     assert entry["msg"] == "Invalid configuration"
     assert entry["variables"] == ["OCR_SHARED_DIR"]
+
+
+def test_the_loaded_model_is_logged_with_its_version(
+    startup_output: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    redis_client: Redis,
+) -> None:
+    monkeypatch.setattr(main_module, "create_redis_client", lambda _: redis_client)
+    monkeypatch.setattr(main_module, "install_signal_handlers", lambda consumer: None)
+    monkeypatch.setattr(JobConsumer, "run", lambda consumer: None)
+
+    assert main_module.main() == 0
+
+    entries = [
+        json.loads(line) for line in startup_output.readouterr().out.splitlines()
+    ]
+    [entry] = [entry for entry in entries if entry["msg"] == "Model loaded"]
+    assert entry["engine"] == "stub"
+    assert entry["model_version"] == "stub"
+    assert entry["duration_ms"] >= 0
+
+
+def no_redis(_: Settings) -> Redis:
+    raise AssertionError("Redis must not be reached without a model")
+
+
+def test_a_model_that_cannot_be_loaded_stops_the_worker(
+    startup_output: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real model on a machine that has none of its libraries.
+    monkeypatch.setenv("OCR_MODEL", "qwen")
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(main_module, "create_redis_client", no_redis)
+
+    assert main_module.main() == main_module.EXIT_MODEL_NOT_LOADED
+
+    [entry] = [
+        json.loads(line) for line in startup_output.readouterr().out.splitlines()
+    ]
+    assert entry["level"] == "fatal"
+    assert entry["msg"] == "Model could not be loaded"
+    assert entry["engine"] == "qwen"
+    assert entry["reason"] == (
+        "Model libraries are not installed (requirements-qwen.txt)"
+    )
+    assert entry["cause"] == "ModuleNotFoundError"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ModelLoadError("No CUDA device available"),
+        RuntimeError("could not read /models/qwen with token hf_s3cr3t"),
+    ],
+)
+def test_a_load_failure_is_logged_without_the_message_of_a_library(
+    startup_output: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+) -> None:
+    engine = ScriptedEngine()
+
+    def fail() -> None:
+        raise failure
+
+    monkeypatch.setattr(engine, "load", fail)
+    monkeypatch.setattr(main_module, "create_engine", lambda settings: engine)
+    monkeypatch.setattr(main_module, "create_redis_client", no_redis)
+
+    assert main_module.main() == main_module.EXIT_MODEL_NOT_LOADED
+
+    output = startup_output.readouterr().out
+    [entry] = [json.loads(line) for line in output.splitlines()]
+    assert entry["msg"] == "Model could not be loaded"
+    assert entry["engine"] == "scripted"
+    if isinstance(failure, ModelLoadError):
+        # The engine's own reason, and no library error behind it.
+        assert entry["reason"] == "No CUDA device available"
+        assert "cause" not in entry
+    else:
+        assert entry["exc_type"] == "RuntimeError"
+        assert "s3cr3t" not in output
 
 
 def test_an_unparsable_redis_url_stops_without_leaking_the_password(
