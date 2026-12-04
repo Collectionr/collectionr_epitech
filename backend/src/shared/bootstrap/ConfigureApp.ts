@@ -2,6 +2,7 @@ import { VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
 import { Logger } from 'nestjs-pino';
 import { createValidationPipe } from '../interface/pipes/CreateValidationPipe';
 import { setupSwagger } from './SetupSwagger';
@@ -29,6 +30,10 @@ export async function configureApp(app: NestFastifyApplication): Promise<void> {
         }
       : undefined,
   });
+
+  // File uploads (multipart/form-data). Nothing is read until a route asks for it, and each route
+  // sets its own size limits where it reads (POST /scan: ReadScanUpload.ts).
+  await app.register(multipart);
 
   app.useLogger(app.get(Logger));
 
