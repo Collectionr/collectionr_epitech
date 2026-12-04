@@ -4,6 +4,8 @@ import {
   validateEmail,
   validateLoginPassword,
   validateNewPassword,
+  validatePasswordConfirmation,
+  validateTermsAccepted,
   validateUsername,
 } from './authValidation';
 
@@ -80,5 +82,34 @@ describe('validateUsername', () => {
 
   it.each(['ash', 'ash ketchum', '  ash  ', 'a'.repeat(32)])('accepte %o', (username) => {
     expect(validateUsername(username)).toBeUndefined();
+  });
+});
+
+describe('validatePasswordConfirmation', () => {
+  it('demande la confirmation quand le champ est vide', () => {
+    expect(validatePasswordConfirmation('pikachu25', '')).toBe('Confirmez votre mot de passe.');
+  });
+
+  it.each(['pikachu26', 'Pikachu25', 'pikachu25 '])(
+    'refuse une confirmation différente du mot de passe (%o)',
+    (confirmation) => {
+      expect(validatePasswordConfirmation('pikachu25', confirmation)).toBe(
+        'Les mots de passe ne correspondent pas.',
+      );
+    },
+  );
+
+  it('accepte une confirmation identique au mot de passe', () => {
+    expect(validatePasswordConfirmation('pikachu25', 'pikachu25')).toBeUndefined();
+  });
+});
+
+describe('validateTermsAccepted', () => {
+  it('demande d’accepter les CGU quand la case n’est pas cochée', () => {
+    expect(validateTermsAccepted(false)).toBe('Acceptez les CGU pour continuer.');
+  });
+
+  it('accepte une case cochée', () => {
+    expect(validateTermsAccepted(true)).toBeUndefined();
   });
 });

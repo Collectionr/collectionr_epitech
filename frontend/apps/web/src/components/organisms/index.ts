@@ -8,5 +8,7 @@ export type {
   SignupIdentityStepProps,
   SignupIdentityValues,
 } from './SignupIdentityStep';
+export { SignupSecurityStep } from './SignupSecurityStep';
+export type { SignupSecurityStepProps, SignupSecurityValues } from './SignupSecurityStep';
 export { Topbar } from './Topbar';
 export type { TopbarBreadcrumb, TopbarProps } from './Topbar';
