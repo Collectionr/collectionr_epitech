@@ -7,8 +7,6 @@ erDiagram
     LICENCE_TCG ||--o{ SET : contains
     SET ||--o{ CARD : contains
     CARD ||--o{ VARIANT : has
-    CARD ||--o{ CARDPRICE : "has price"
-    DATASOURCE ||--o{ CARDPRICE : provides
     CARDPRICE ||--o{ PRICEHISTORY : "has history"
     ROLE ||--o{ ROLE_PERMISSION : has
     PERMISSION ||--o{ ROLE_PERMISSION : "assigned to"
@@ -30,7 +28,7 @@ erDiagram
     SCANHISTORY ||--o{ GRADINGRESULT : produces
     GRADINGRESULT ||--o{ CARDENTRY : "graded by"
     CARD ||--o{ GRADINGRESULT : "graded"
-    CARD ||--o{ SCRAPELOG : "scrape logs"
+    CARD ||--o{ COLLECTLOG : "collect logs"
 
     LICENCE_TCG {
         uuid id PK
@@ -160,28 +158,42 @@ erDiagram
         datetime updatedAt
     }
 
-    DATASOURCE {
-        uuid id PK
-        string name
-        string baseUri
-        boolean isActive
-    }
-
     CARDPRICE {
         uuid id PK
         uuid cardId FK
-        uuid variantId FK "nullable"
-        uuid sourceId FK
-        enum condition
-        float price
-        string currency
-        datetime recordedAt
+        uuid variantId FK
+        string source
+        string marketplace
+        enum language
+        enum condition "nullable"
+        string gradingCompany "nullable"
+        decimal grade "nullable, decimal(3,1)"
+        string currency "EUR"
+        decimal price "decimal(10,2)"
+        decimal lowPrice "nullable"
+        decimal highPrice "nullable"
+        int saleCount "nullable"
+        decimal median3d "nullable"
+        decimal median7d "nullable"
+        decimal median30d "nullable"
+        string url "nullable"
+        datetime scrapedAt
+        datetime createdAt
+        datetime updatedAt
     }
 
     PRICEHISTORY {
-        uuid id PK
-        uuid cardPriceId FK
-        datetime recordedAt
+        uuid cardPriceId PK, FK
+        date recordedOn PK
+        decimal price "decimal(10,2)"
+        decimal lowPrice "nullable"
+        decimal highPrice "nullable"
+        int saleCount "nullable"
+        decimal median3d "nullable"
+        decimal median7d "nullable"
+        decimal median30d "nullable"
+        datetime createdAt
+        datetime updatedAt
     }
 
     COLLECTION {
@@ -262,14 +274,15 @@ erDiagram
         datetime expiresAt
     }
 
-    SCRAPELOG {
+    COLLECTLOG {
         uuid id PK
-        uuid cardId FK
+        uuid cardId FK "nullable"
         string source
-        string status
-        string errorMsg
+        string method
+        enum status
+        string errorMsg "nullable"
         datetime startedAt
-        datetime finishedAt
+        datetime finishedAt "nullable"
     }
 
     DATARETENTIONPOLICY {
@@ -299,7 +312,7 @@ erDiagram
 - **Images** : seules les URL de base du CDN TCGdex sont stockées, sans extension (on ajoute `/high.webp` à l'affichage). Aucune image n'est stockée localement.
 - **`updatedAt`** : maintenu par Prisma pour ses propres écritures seulement. Un UPSERT en SQL brut (psycopg) doit le renseigner (`updatedAt = now()`). `cards.tcgdexUpdatedAt` est une autre date : le `updated` de TCGdex, qui permet de ne retraiter que les cartes modifiées.
 - **Logo** : `licences_tcg.logoUrl` est une URL, vide dans le seed (TCGdex ne fournit pas de logo de licence) ; la source reste à choisir. Aucun fichier n'est stocké.
-- **Hors contrat** : prix, prédictions, légalité en tournoi (`legal`), `regulationMark` (inutiles à un collectionneur), drapeaux `has*` (déductibles de `variants`), et le détail de jeu des cartes (attaques, talents, faiblesses, résistances, coût de retraite, description, effet). Les champs `predictedPrice`, `priceLowerBound` et `priceUpperBound` de l'ancienne `CARD` sont retirés : ils appartiennent au worker de prédiction et n'ont pas encore de ticket backend. **Table de prix à définir** : `docs/architecture/A02-flux-techniques.md` (étape 8) dit encore que ce worker écrit ces valeurs « en base » ; ce document est figé, il est donc en avance sur le schéma tant que cette table n'existe pas. Les anciens champs `label` et `imageUrl` de `VARIANT` disparaissent aussi : TCGdex ne donne pas d'image par variante, et `type` / `subtype` / `stamps` / `foil` remplacent le libellé.
+- **Hors contrat** : prix (voir « Prix : contrat d'interface »), prédictions, légalité en tournoi (`legal`), `regulationMark` (inutiles à un collectionneur), drapeaux `has*` (déductibles de `variants`), et le détail de jeu des cartes (attaques, talents, faiblesses, résistances, coût de retraite, description, effet). Les champs `predictedPrice`, `priceLowerBound` et `priceUpperBound` de l'ancienne `CARD` sont retirés : ils appartiennent au worker de prédiction et leur table reste à définir (COLLR-801) : `docs/architecture/A02-flux-techniques.md` (étape 8) dit encore que ce worker écrit ces valeurs « en base » ; ce document est figé, il est donc en avance sur le schéma tant que cette table n'existe pas. Les anciens champs `label` et `imageUrl` de `VARIANT` disparaissent aussi : TCGdex ne donne pas d'image par variante, et `type` / `subtype` / `stamps` / `foil` remplacent le libellé.
 
 ### Règles d'écriture pour le service TCG
 
@@ -353,3 +366,134 @@ ON CONFLICT ("cardId", "tcgdexVariantId") DO UPDATE SET
 | `types` | `Grass` → Plante · `Fire` → Feu · `Water` → Eau · `Lightning` → Électrique · `Psychic` → Psy · `Fighting` → Combat · `Darkness` → Obscurité · `Metal` → Métal · `Colorless` → Incolore · `Dragon` → Dragon |
 | `stage` | `Basic` → Base · `Stage1` → Niveau 1 · `Stage2` → Niveau 2 · `VMAX` → VMAX |
 | `rarity` | `Common` → Commune · `Uncommon` → Peu Commune · `Rare` → Rare · `Holo Rare`, `Holo Rare V`, `Holo Rare VMAX`, `Ultra Rare` → inchangés · `Secret Rare` → Magnifique rare · `Double rare` → Double rare · `Illustration rare` → Illustration rare · `Special illustration rare` → Illustration spéciale rare · `Hyper rare` → Hyper rare |
+
+## Prix : contrat d'interface (COLLR-799)
+
+`CARDPRICE`, `PRICEHISTORY` et `COLLECTLOG` sont possédées et migrées par le backend (Prisma, tables `card_prices`, `price_history`, `collect_logs`, migration `20261204120000_add_card_prices`). Les workers TCG ne créent ni ne modifient aucune table : ils écrivent en SQL brut selon les règles ci-dessous, le backend lit. Détails et décisions : ADR-019 dans `.claude/contexts/architecture.md`. Ce contrat remplace les modèles de `docs/microservices/marketplace/marketplace-scraper.md` §6.
+
+| Table | Contenu | Clé de l'UPSERT |
+|-------|---------|-----------------|
+| `card_prices` | Dernier prix connu | `(variantId, source, marketplace, language, condition, gradingCompany, grade)`, `NULLS NOT DISTINCT` |
+| `price_history` | Un point par jour et par prix | `(cardPriceId, recordedOn)` |
+| `collect_logs` | Trace des collectes | aucune : `INSERT`, puis `UPDATE` par `id` si la tentative est close plus tard |
+
+### Identité d'un prix
+
+| Colonne | Règle |
+|---------|-------|
+| `variantId` | Obligatoire : un prix est toujours celui d'une impression (`variants.id`). `cardId` doit être la carte de cette variante (clé étrangère composite). |
+| `source` | Fournisseur interrogé, en minuscules : `poketrace`. |
+| `marketplace` | Place de marché dont le fournisseur tire la valeur, en minuscules. Noms de PokeTrace : `cardmarket`, `cardmarket_unsold` (annonces en cours, pas des ventes), `tcgplayer`, `ebay`, `fanatics`. Deux places donnent deux prix. |
+| `language` | Langue de la carte physique : `fr` ou `en`, comme `card_entries`. |
+| `condition` | État d'une carte non gradée ; `NULL` pour un prix gradé. |
+| `gradingCompany` | Société de gradation en majuscules (`PSA`, `BGS`, `CGC`…) ; `NULL` pour un prix non gradé. Liste ouverte. |
+| `grade` | Note de 0 à 10, une décimale (`decimal(3,1)`) ; `NULL` pour un prix non gradé. |
+
+La base refuse un prix qui n'a ni état ni note, ou les deux à la fois. La clé est déclarée `NULLS NOT DISTINCT` (PostgreSQL 15 ou plus) : sans cela deux `NULL` seraient différents et chaque rejeu ajouterait un doublon.
+
+### Référentiels d'état, de langue et de variante
+
+| Valeur reçue | `condition` | `gradingCompany` | `grade` |
+|--------------|-------------|------------------|---------|
+| `MINT` | `NM` | | |
+| `NM`, `NEAR_MINT` | `NM` | | |
+| `LP`, `LIGHTLY_PLAYED` | `LP` | | |
+| `MP`, `MODERATELY_PLAYED` | `MP` | | |
+| `HP`, `HEAVILY_PLAYED` | `HP` | | |
+| `DMG`, `DAMAGED` | `DMG` | | |
+| `PSA10`, `PSA_10` | | `PSA` | `10` |
+| `PSA9`, `PSA_9` | | `PSA` | `9` |
+| `BGS_9_5` | | `BGS` | `9.5` |
+
+- **État** : même enum `CardCondition` que les cartes en collection. Il n'a pas de `MINT` : un prix `MINT` s'écrit `NM`. Si une même collecte donne `MINT` et `NM`, écrire le `NM`.
+- **Noms PokeTrace** : la documentation publique ne cite que `NEAR_MINT` pour les états bruts, et pas d'écriture des notes décimales (consultation du 04/12/2026). Les autres orthographes sont à vérifier avec une clé. **Une valeur inconnue est écartée et journalisée, jamais approchée.**
+- **Notes « premium »** (`BGS_10_BLACK_LABEL`, `CGC_10_PRISTINE`…) : ne pas utiliser `designations=split`. La clé ne distingue pas la mention, la note regroupée (`BGS` `10`) est la seule stockée.
+- **Langue** : `EN` → `en`, `FR` → `fr`, toute autre langue est écartée. **Un prix d'une autre langue, ou de langue inconnue, n'est jamais écrit en `fr`.** La règle pour un agrégat Cardmarket sans détail par langue reste à fixer après la mesure de couverture (COLLR-917).
+- **Variante** : la table `variants` du catalogue est le référentiel. La correspondance avec les cartes PokeTrace relève de COLLR-900 et COLLR-902 ; sans correspondance sûre, aucun prix n'est écrit.
+- **Devise** : tous les montants sont en euros (`currency = 'EUR'`, imposé par la base). Le worker convertit les prix en dollars avant d'écrire.
+
+### Montants
+
+`price` (la moyenne de la source) est obligatoire et strictement positif : sans lui, rien n'est écrit. `lowPrice`, `highPrice`, `saleCount`, `median3d`, `median7d`, `median30d` restent `NULL` quand la source ne les fournit pas.
+
+### Règles d'écriture pour le service TCG
+
+Gabarits psycopg 3. Le prix courant et le point du jour s'écrivent **dans la même transaction**.
+
+```sql
+-- Prix courant : la ligne est l'instantané de la dernière collecte.
+INSERT INTO card_prices
+  ("cardId", "variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade",
+   "price", "lowPrice", "highPrice", "saleCount", "median3d", "median7d", "median30d", "url")
+VALUES
+  (%(card_id)s, %(variant_id)s, %(source)s, %(marketplace)s, %(language)s, %(condition)s,
+   %(grading_company)s, %(grade)s, %(price)s, %(low_price)s, %(high_price)s, %(sale_count)s,
+   %(median_3d)s, %(median_7d)s, %(median_30d)s, %(url)s)
+ON CONFLICT ("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade")
+DO UPDATE SET
+  "price" = EXCLUDED."price",
+  "lowPrice" = EXCLUDED."lowPrice",
+  "highPrice" = EXCLUDED."highPrice",
+  "saleCount" = EXCLUDED."saleCount",
+  "median3d" = EXCLUDED."median3d",
+  "median7d" = EXCLUDED."median7d",
+  "median30d" = EXCLUDED."median30d",
+  "url" = EXCLUDED."url",
+  "scrapedAt" = now(),
+  "updatedAt" = now()
+RETURNING "id";
+```
+
+```sql
+-- Point du jour : le rejouer le même jour le met à jour.
+INSERT INTO price_history
+  ("cardPriceId", "recordedOn", "price", "lowPrice", "highPrice", "saleCount",
+   "median3d", "median7d", "median30d")
+VALUES
+  (%(card_price_id)s, %(recorded_on)s, %(price)s, %(low_price)s, %(high_price)s, %(sale_count)s,
+   %(median_3d)s, %(median_7d)s, %(median_30d)s)
+ON CONFLICT ("cardPriceId", "recordedOn") DO UPDATE SET
+  "price" = EXCLUDED."price",
+  "lowPrice" = EXCLUDED."lowPrice",
+  "highPrice" = EXCLUDED."highPrice",
+  "saleCount" = EXCLUDED."saleCount",
+  "median3d" = EXCLUDED."median3d",
+  "median7d" = EXCLUDED."median7d",
+  "median30d" = EXCLUDED."median30d",
+  "updatedAt" = now();
+```
+
+```sql
+-- Reprise d'historique : obtenir l'id du prix sans écraser le prix courant. Les valeurs ne servent
+-- que si le prix n'existe pas encore (prendre alors le point le plus récent et sa date).
+INSERT INTO card_prices
+  ("cardId", "variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade",
+   "price", "scrapedAt")
+VALUES
+  (%(card_id)s, %(variant_id)s, %(source)s, %(marketplace)s, %(language)s, %(condition)s,
+   %(grading_company)s, %(grade)s, %(price)s, %(scraped_at)s)
+ON CONFLICT ("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade")
+DO UPDATE SET "variantId" = card_prices."variantId"
+RETURNING "id";
+```
+
+```sql
+-- Trace d'une tentative.
+INSERT INTO collect_logs ("cardId", "source", "status", "errorMsg", "startedAt", "finishedAt")
+VALUES (%(card_id)s, %(source)s, %(status)s, %(error_msg)s, %(started_at)s, now());
+```
+
+- **Ce que la base fournit** : `id`, `createdAt`, `scrapedAt`, `currency` (`EUR`) et `collect_logs.method` (`api`) ont une valeur par défaut. **`updatedAt` est à écrire explicitement** à chaque `DO UPDATE`.
+- **`recordedOn`** : jour de la valeur, en UTC ; pour un historique importé, la date donnée par la source.
+- **`collect_logs`** : `status` vaut `success`, `error`, `skipped` ou `cache_hit` ; `cardId` reste `NULL` pour une tentative qui ne porte pas sur une seule carte. `errorMsg` ne contient ni secret, ni URL avec clé, ni message brut d'une bibliothèque : le type d'erreur et le code HTTP suffisent. Aucune purge n'est définie.
+- **Aucun `DELETE`** : un prix que la source ne donne plus reste en base, daté par `scrapedAt`. La base refuse de supprimer une variante qui a un prix, et un prix qui a un historique.
+- **Concurrence** : les UPSERT sont idempotents ; sur le même prix, le dernier écrit gagne.
+- **Vérification** : `backend/src/contracts/PriceUpsert.integration-spec.ts` (`npm run test:integration`) rejoue ces écritures en SQL brut sur un vrai PostgreSQL. Les quatre gabarits ci-dessus ont aussi été exécutés avec psycopg 3.3.6 sur PostgreSQL 16 (04/12/2026) ; le service TCG garde à écrire ses propres tests.
+
+### Côté lecture (backend)
+
+- La date d'un prix est `scrapedAt` ; la source affichée est `source` et `marketplace`.
+- Ne pas mélanger `cardmarket_unsold` (annonces) avec les prix de ventes.
+- Une entrée de collection **sans variante** n'a pas de prix désigné, et une entrée gradée a une note mais pas de société : les deux règles de valorisation restent à décider (COLLR-818, COLLR-809).
+
+> **À valider avant la mise en production** : le droit de conserver l'historique des prix. `marketplace-scraper.md` §11 ne prévoit qu'un cache court pour les prix relayés et marque le stockage PokeTrace « à confirmer ». En cas de refus, `price_history` ne doit pas être alimentée.

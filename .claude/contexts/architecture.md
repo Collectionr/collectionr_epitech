@@ -217,6 +217,27 @@ Droit à l'effacement (RGPD Art. 17, S04 §7 : « délai maximum de 30 jours »)
 - **Validé contre PostgreSQL 16** *(2026-11-22, conteneur jetable, supprimé ensuite)* : `migrate deploy` depuis une base vide (12 migrations), `migrate status` à jour, `migrate diff` migrations ↔ schéma vide, colonne `deletedAt` nullable, `isAnonymized` `NOT NULL DEFAULT false`, `CHECK` et index présents ; suite de contrat `AuthPorts` (30 tests, dont l'effacement) et `AccountErasure.integration-spec.ts` (demande → audit → anonymisation, cascades, email retiré de l'audit, `CHECK` refusant un compte anonymisé sans demande, email et pseudo libérés) ; deux exécutions de suite sur la même base, sans dépendance à l'état laissé par la précédente.
 - **Commande vérifiée dans l'image du Backend** *(2026-11-27, PostgreSQL 16 jetable)* : `npm run purge:accounts` anonymise le compte dont `deletedAt` est passé, laisse celui à venir et celui désactivé par un admin ; second passage sans effet (code 0) ; base injoignable → code 1. Suites d'intégration rejouées (35 auth/effacement, 65 collection/sécurité).
 
+## ADR-019 — Tables de prix `card_prices` / `price_history` / `collect_logs` : contrat d'interface (COLLR-799)
+
+Même règle que le catalogue (ADR-015) : le backend possède et migre le schéma (migration `prisma/migrations/20261204120000_add_card_prices`), les workers TCG écrivent en SQL brut, le backend lit. Aucun module applicatif : la lecture arrive avec COLLR-818. Règles d'écriture et référentiels : `docs/database/schema-sql.md`.
+
+**Décisions** :
+- **Variante obligatoire** (`card_prices.variantId NOT NULL`, clé étrangère composite `(cardId, variantId)` → `variants(cardId, id)`) : les 510 cartes de référence ont toutes au moins une impression, et deux sortes de prix (carte ou variante) auraient doublé les règles de lecture. Contrepartie : valoriser une `card_entries` sans variante est à décider (COLLR-818, COLLR-809).
+- **Identité d'un prix** : `(variantId, source, marketplace, language, condition, gradingCompany, grade)`. `cardId` n'y est pas : la variante l'impose. `marketplace` y est parce qu'un même fournisseur (PokeTrace) donne un prix par place de marché pour la même carte.
+- **État et gradation séparés** (COLLR-901) : `condition` réutilise l'enum `CardCondition` ; `MINT` s'écrit `NM` (un état que les collections n'ont pas ne valoriserait aucune entrée) ; `PSA10` devient `PSA` + `10`. Société en texte (liste PokeTrace non fermée), note en `decimal(3,1)` comme `card_entries.gradingNote`.
+- **Index unique `NULLS NOT DISTINCT`**, écrit à la main (Prisma ne sait pas le déclarer ; `prisma migrate diff` ne signale aucune dérive). Préféré à deux index partiels (deux clauses `ON CONFLICT` pour le worker) et à des valeurs sentinelles. Demande PostgreSQL 15+ (le cluster est en 16).
+- **Des `CHECK`, contrairement au catalogue** : ici une ligne incohérente casse la clé (état **ou** gradation, casse des codes) ou fausse la valeur d'une collection (devise autre que l'euro, prix nul). Ils sont écrits à la main et figés par `prisma/prices/PriceTablesMigration.spec.ts`.
+- **`price_history` liée à `card_prices`** (`schema-sql.md`) plutôt que recopiant l'identité (`marketplace-scraper.md` §6) : clé primaire `(cardPriceId, recordedOn)`, sans `id`. Un point par jour garanti par la base.
+- **`ON DELETE RESTRICT`** sur les prix et l'historique ; `collect_logs.cardId` en `SET NULL` (une trace ne bloque pas le catalogue).
+- **`DATASOURCE` abandonnée** : `source` est un code en texte, aucun besoin d'activer ou désactiver une source en base.
+
+**Limites connues** :
+- Droit de conserver l'historique des prix : **à faire valider côté juridique** avant d'alimenter `price_history` en production.
+- Mentions premium des gradations (`BGS_10_BLACK_LABEL`…) non distinguées : les ajouter demanderait de changer la clé.
+- Orthographes PokeTrace des états autres que `NEAR_MINT` et des notes décimales non vérifiées sans clé.
+- `collect_logs` croît sans purge.
+- Rôle SQL dédié au service TCG (sans `DELETE` ni DDL) toujours à porter à DevOps (ADR-015).
+
 ## Couches et responsabilités
 
 | Couche | Rôle | Interdit |

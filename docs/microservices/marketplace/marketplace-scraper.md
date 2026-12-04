@@ -172,6 +172,12 @@ Toutes les cartes  →  1 fois par jour (cron `0 3 * * *`, à 3 h du matin)
 
 # 6. Modèle de données
 
+> **Contrat en vigueur :** les tables `card_prices`, `price_history` et `collect_logs` sont migrées
+> depuis COLLR-799. Leurs colonnes, clés et règles d'UPSERT sont dans
+> [schema-sql.md](../../database/schema-sql.md) (« Prix : contrat d'interface »), qui **remplace les
+> modèles ci-dessous** (variante obligatoire, place de marché, gradation séparée de l'état, un point
+> d'historique par jour). Les référentiels du §7 s'y retrouvent à jour.
+
 > Le **schéma est la propriété du backend NestJS (Prisma)** ; le worker Python écrit via `psycopg 3`
 > avec des **UPSERT idempotents**. Les deux représentations doivent rester strictement alignées.
 > Ce schéma est le **contrat d'interface** : les workers n'écrivent en base **qu'à partir de ce
