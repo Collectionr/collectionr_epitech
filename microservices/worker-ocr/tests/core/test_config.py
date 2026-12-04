@@ -20,6 +20,7 @@ def test_defaults() -> None:
     assert settings.ocr_shared_dir == Path(tempfile.gettempdir())
     assert settings.ocr_model == "stub"
     assert settings.ocr_stub_delay == 0.0
+    assert settings.ocr_qwen_model == "Qwen/Qwen2.5-VL-7B-Instruct"
     assert settings.ocr_jobs_stream == "ocr:jobs"
     assert settings.ocr_events_stream == "ocr:events"
     assert settings.ocr_consumer_group == "ocr-workers"
@@ -35,6 +36,8 @@ def test_reads_environment_variables(
     monkeypatch.setenv("REDIS_URL", "rediss://redis-ocr:6379/1")
     monkeypatch.setenv("OCR_SHARED_DIR", str(tmp_path))
     monkeypatch.setenv("OCR_STUB_DELAY", "1.5")
+    monkeypatch.setenv("OCR_MODEL", "qwen")
+    monkeypatch.setenv("OCR_QWEN_MODEL", " /models/qwen2.5-vl-7b ")
     monkeypatch.setenv("OCR_JOBS_STREAM", "ocr:jobs:test")
     monkeypatch.setenv("OCR_CONSUMER_NAME", "worker-ocr-0")
     monkeypatch.setenv("OCR_CLAIM_MIN_IDLE", "120")
@@ -42,6 +45,8 @@ def test_reads_environment_variables(
     assert settings.redis_url.get_secret_value() == "rediss://redis-ocr:6379/1"
     assert settings.ocr_shared_dir == tmp_path
     assert settings.ocr_stub_delay == 1.5
+    assert settings.ocr_model == "qwen"
+    assert settings.ocr_qwen_model == "/models/qwen2.5-vl-7b"
     assert settings.ocr_jobs_stream == "ocr:jobs:test"
     assert settings.ocr_consumer_name == "worker-ocr-0"
     assert settings.ocr_claim_min_idle == 120
@@ -94,6 +99,9 @@ def test_the_shared_directory_cannot_be_a_file(tmp_path: Path) -> None:
         {"redis_connect_timeout": 0},
         {"ocr_model": "unknown"},
         {"ocr_stub_delay": -1},
+        {"ocr_qwen_model": ""},
+        {"ocr_qwen_model": "   "},
+        {"ocr_qwen_model": "x" * 261},
         {"ocr_jobs_stream": ""},
         {"ocr_events_stream": ""},
         {"ocr_consumer_group": ""},

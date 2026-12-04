@@ -1,6 +1,6 @@
 # Organisation des dossiers — Workflow IA (Worker OCR + Redis + Shared Volume)
 
-> **Statut : mis à jour le 3 décembre 2026 (COLLR-765), après le contrat Backend ↔ Worker OCR.**
+> **Statut : mis à jour le 4 décembre 2026 (COLLR-736), après l'intégration du modèle dans le worker.**
 >
 > Ce que s'échangent le Backend et le Worker OCR (messages Redis, fichiers du Shared Volume, statuts, erreurs, nettoyage) est décrit à **un seul endroit** : le [contrat Backend ↔ Worker OCR](../workflow/contrat-backend-worker-ocr.md). En cas de différence avec ce document, **le contrat fait foi**.
 >
@@ -48,7 +48,7 @@ Ce qui relève de l'emplacement :
 
 Le Worker OCR vit dans le dépôt principal, sous [`microservices/worker-ocr/`](../../../microservices/worker-ocr), à côté du microservice TCG. Il n'y a ni dépôt `collectionr-workers` séparé, ni dossier `workers/ocr/`.
 
-Le socle du worker (COLLR-729) a la structure suivante :
+Le worker (socle COLLR-729, modèle COLLR-736) a la structure suivante :
 
 ```
 microservices/worker-ocr/
@@ -56,23 +56,23 @@ microservices/worker-ocr/
 │   ├── main.py          ← point d'entrée : configuration, câblage, arrêt propre
 │   ├── core/            ← configuration validée, logs JSON, client Redis
 │   ├── jobs/            ← documents du contrat, file des jobs, statuts, fichiers du volume, cycle de vie d'un job
-│   └── inference/       ← interface du moteur d'inférence (moteur factice pour l'instant)
+│   └── inference/       ← moteurs d'inférence : le modèle Qwen2.5-VL, son prompt, le post-traitement, et un moteur factice
 ├── scripts/             ← test manuel du worker, sans Backend
-├── tests/               ← miroir de app/ et de scripts/
+├── tests/               ← miroir de app/ et de scripts/, plus les tests sur les cartes de référence (tests/reference/)
 └── Models/              ← notebooks d'évaluation des modèles OCR (PaddleOCR, Qwen2.5-VL)
 ```
 
 Le détail du code (fichiers, variables d'environnement, commandes) est dans le [README du worker](../../../microservices/worker-ocr/README.md) ; ce document ne le recopie pas.
 
-Ce socle applique le contrat : il prend les jobs dans Redis OCR, écrit `result.json` dans le Shared Volume, publie les statuts dans Redis et supprime l'image. L'inférence reste simulée par un moteur factice en attendant le modèle (COLLR-736).
+Le worker applique le contrat : il prend les jobs dans Redis OCR, écrit `result.json` dans le Shared Volume, publie les statuts dans Redis et supprime l'image. L'inférence est faite par le modèle retenu, Qwen2.5-VL (COLLR-736), chargé une fois au démarrage ; un moteur factice le remplace pour les essais sans carte graphique (`OCR_MODEL`).
 
 **Correspondance avec la première vision** :
 
 | Rôle | Première vision | Emplacement retenu |
 |---|---|---|
 | Écouter Redis et prendre les jobs | `workers/ocr/consumer.py` | `app/jobs/` |
-| Charger le modèle et analyser l'image | `workers/ocr/inference.py` | `app/inference/` (modèle réel : COLLR-736) |
-| Structurer le résultat brut | `workers/ocr/postprocessing.py` | Pas encore écrit, arrive avec le modèle (COLLR-736) |
+| Charger le modèle et analyser l'image | `workers/ocr/inference.py` | `app/inference/qwen_model.py` (chargement, découpe de l'image, inférence) et `app/inference/qwen_engine.py` (déroulé d'une lecture : l'image entière, puis le bas de la carte agrandi) |
+| Structurer le résultat brut | `workers/ocr/postprocessing.py` | `app/inference/postprocessing.py` (contrôle de chaque champ, score de confiance) ; les consignes données au modèle sont dans `app/inference/prompt.py` |
 | Lire et écrire dans le Shared Volume | `workers/ocr/volume.py` | `app/jobs/volume.py` |
 | Connexion Redis, configuration | `shared/redis_client.py`, `shared/config.py` | `app/core/` |
 | Connexion PostgreSQL | `shared/db.py` | Retirée : le worker n'écrit pas en base pour le scan unitaire ([contrat §1](../workflow/contrat-backend-worker-ocr.md#1-principes)) |
