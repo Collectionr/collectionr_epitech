@@ -175,7 +175,8 @@ curl -H "Host: api.collectionr.localhost" http://localhost/health
 ### Mode code (devs Front + Back)
 
 Pour coder avec rechargement automatique, Front et Back tournent avec `npm` sur ta machine.
-PostgreSQL et Redis restent dans le cluster, joignables par 2 tunnels :
+PostgreSQL et les deux Redis restent dans le cluster, joignables par 3 tunnels
+(Redis TCG sur `localhost:6380`, car 6379 est déjà pris par Redis OCR) :
 
     ./devops/scripts/dev.sh
 
