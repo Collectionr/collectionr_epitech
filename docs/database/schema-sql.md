@@ -163,12 +163,13 @@ erDiagram
         uuid cardId FK
         uuid variantId FK
         string source
+        enum market "US, EU"
         string marketplace
         enum language
         enum condition "nullable"
         string gradingCompany "nullable"
         decimal grade "nullable, decimal(3,1)"
-        string currency "EUR"
+        string currency "USD (US), EUR (EU)"
         decimal price "decimal(10,2)"
         decimal lowPrice "nullable"
         decimal highPrice "nullable"
@@ -176,6 +177,9 @@ erDiagram
         decimal median3d "nullable"
         decimal median7d "nullable"
         decimal median30d "nullable"
+        decimal avg1d "nullable"
+        decimal avg7d "nullable"
+        decimal avg30d "nullable"
         string url "nullable"
         datetime scrapedAt
         datetime createdAt
@@ -192,6 +196,9 @@ erDiagram
         decimal median3d "nullable"
         decimal median7d "nullable"
         decimal median30d "nullable"
+        decimal avg1d "nullable"
+        decimal avg7d "nullable"
+        decimal avg30d "nullable"
         datetime createdAt
         datetime updatedAt
     }
@@ -369,11 +376,11 @@ ON CONFLICT ("cardId", "tcgdexVariantId") DO UPDATE SET
 
 ## Prix : contrat d'interface (COLLR-799)
 
-`CARDPRICE`, `PRICEHISTORY` et `COLLECTLOG` sont possédées et migrées par le backend (Prisma, tables `card_prices`, `price_history`, `collect_logs`, migration `20261204120000_add_card_prices`). Les workers TCG ne créent ni ne modifient aucune table : ils écrivent en SQL brut selon les règles ci-dessous, le backend lit. Détails et décisions : ADR-019 dans `.claude/contexts/architecture.md`. Ce contrat remplace les modèles de `docs/microservices/marketplace/marketplace-scraper.md` §6.
+`CARDPRICE`, `PRICEHISTORY` et `COLLECTLOG` sont possédées et migrées par le backend (Prisma, tables `card_prices`, `price_history`, `collect_logs`, migrations `20261204120000_add_card_prices` et `20261204140000_keep_native_price_currency`). Les workers TCG ne créent ni ne modifient aucune table : ils écrivent en SQL brut selon les règles ci-dessous, le backend lit. Détails et décisions : ADR-019 dans `.claude/contexts/architecture.md`. Ce contrat remplace les modèles de `docs/microservices/marketplace/marketplace-scraper.md` §6.
 
 | Table | Contenu | Clé de l'UPSERT |
 |-------|---------|-----------------|
-| `card_prices` | Dernier prix connu | `(variantId, source, marketplace, language, condition, gradingCompany, grade)`, `NULLS NOT DISTINCT` |
+| `card_prices` | Dernier prix connu | `(variantId, source, market, marketplace, language, condition, gradingCompany, grade)`, `NULLS NOT DISTINCT` |
 | `price_history` | Un point par jour et par prix | `(cardPriceId, recordedOn)` |
 | `collect_logs` | Trace des collectes | aucune : `INSERT`, puis `UPDATE` par `id` si la tentative est close plus tard |
 
@@ -383,8 +390,9 @@ ON CONFLICT ("cardId", "tcgdexVariantId") DO UPDATE SET
 |---------|-------|
 | `variantId` | Obligatoire : un prix est toujours celui d'une impression (`variants.id`). `cardId` doit être la carte de cette variante (clé étrangère composite). |
 | `source` | Fournisseur interrogé, en minuscules : `poketrace`. |
-| `marketplace` | Place de marché dont le fournisseur tire la valeur, en minuscules. Noms de PokeTrace : `cardmarket`, `cardmarket_unsold` (annonces en cours, pas des ventes), `tcgplayer`, `ebay`, `fanatics`. Deux places donnent deux prix. |
-| `language` | Langue de la carte physique : `fr` ou `en`, comme `card_entries`. |
+| `market` | `US` ou `EU`, comme PokeTrace. Un prix américain et un prix européen sont deux prix différents. |
+| `marketplace` | Place de marché dont le fournisseur tire la valeur, en minuscules. Noms de PokeTrace : `tcgplayer`, `ebay`, `fanatics` (marché `US`), `cardmarket`, `cardmarket_unsold` (marché `EU` ; `unsold` = annonces en cours, pas des ventes). Deux places donnent deux prix. |
+| `language` | Langue de la carte physique : `fr` ou `en`, comme `card_entries`. **Indépendante du marché** : voir ci-dessous. |
 | `condition` | État d'une carte non gradée ; `NULL` pour un prix gradé. |
 | `gradingCompany` | Société de gradation en majuscules (`PSA`, `BGS`, `CGC`…) ; `NULL` pour un prix non gradé. Liste ouverte. |
 | `grade` | Note de 0 à 10, une décimale (`decimal(3,1)`) ; `NULL` pour un prix non gradé. |
@@ -408,13 +416,27 @@ La base refuse un prix qui n'a ni état ni note, ou les deux à la fois. La clé
 - **État** : même enum `CardCondition` que les cartes en collection. Il n'a pas de `MINT` : un prix `MINT` s'écrit `NM`. Si une même collecte donne `MINT` et `NM`, écrire le `NM`.
 - **Noms PokeTrace** : la documentation publique ne cite que `NEAR_MINT` pour les états bruts, et pas d'écriture des notes décimales (consultation du 04/12/2026). Les autres orthographes sont à vérifier avec une clé. **Une valeur inconnue est écartée et journalisée, jamais approchée.**
 - **Notes « premium »** (`BGS_10_BLACK_LABEL`, `CGC_10_PRISTINE`…) : ne pas utiliser `designations=split`. La clé ne distingue pas la mention, la note regroupée (`BGS` `10`) est la seule stockée.
-- **Langue** : `EN` → `en`, `FR` → `fr`, toute autre langue est écartée. **Un prix d'une autre langue, ou de langue inconnue, n'est jamais écrit en `fr`.** La règle pour un agrégat Cardmarket sans détail par langue reste à fixer après la mesure de couverture (COLLR-917).
+- **Langue** : `EN` → `en`, `FR` → `fr`, toute autre langue est écartée. **Une carte anglaise et la même carte française n'ont pas le même prix : un prix n'est jamais écrit sous une autre langue que la sienne, ni sous une langue supposée.**
 - **Variante** : la table `variants` du catalogue est le référentiel. La correspondance avec les cartes PokeTrace relève de COLLR-900 et COLLR-902 ; sans correspondance sûre, aucun prix n'est écrit.
-- **Devise** : tous les montants sont en euros (`currency = 'EUR'`, imposé par la base). Le worker convertit les prix en dollars avant d'écrire.
+- **Marché et devise** : le montant est écrit **tel que la source le donne, sans conversion**. `US` est en `USD`, `EU` en `EUR` ; la base refuse tout autre couple, et `currency` n'a pas de valeur par défaut. Cette règle remplace la conversion en euros de `marketplace-scraper.md` §7.2.
+
+### Où PokeTrace donne le français et l'anglais
+
+D'après la documentation publique et l'OpenAPI v2 de PokeTrace (consultation du 04/12/2026, sans clé) :
+
+| Donnée PokeTrace | `market` | `marketplace` | `language` | `currency` |
+|------------------|----------|---------------|------------|------------|
+| `prices.<état>.US.ebay` (chiffres principaux) : ventes de cartes anglaises | `US` | `ebay` | `en` | `USD` |
+| `prices.<état>.US.ebay.language.FR` : ventes eBay de cartes françaises, que PokeTrace convertit lui-même en dollars | `US` | `ebay` | `fr` | `USD` |
+| `prices.<état>.EU.cardmarket`, détail `country.<pays>.language.<langue>` ou `language.<langue>` | `EU` | `cardmarket` | selon le détail | `EUR` |
+
+- Les listes de cartes ne contiennent pas le détail `language` d'eBay : il n'est que dans le détail d'une carte et dans l'historique (clés `language.FR` et `language.DE`). À compter dans le quota (COLLR-905).
+- Une ligne d'historique ne dit pas son marché : c'est le paramètre `market` de la requête qui le donne.
+- **À vérifier avec une clé** (COLLR-917) : la documentation ne dit pas quelles langues mélange le prix principal de Cardmarket, ne cite pas de détail `FR` pour Cardmarket, et ne donne aucune langue pour `tcgplayer`. Tant que la langue d'un de ces prix n'est pas établie, **il n'est pas écrit**.
 
 ### Montants
 
-`price` (la moyenne de la source) est obligatoire et strictement positif : sans lui, rien n'est écrit. `lowPrice`, `highPrice`, `saleCount`, `median3d`, `median7d`, `median30d` restent `NULL` quand la source ne les fournit pas.
+`price` (la moyenne de la source, `avg` chez PokeTrace) est obligatoire et strictement positif : sans lui, rien n'est écrit. `lowPrice`, `highPrice`, `saleCount`, `median3d`, `median7d`, `median30d`, `avg1d`, `avg7d`, `avg30d` restent `NULL` quand la source ne les fournit pas. Tous sont dans la devise de la ligne.
 
 ### Règles d'écriture pour le service TCG
 
@@ -423,13 +445,15 @@ Gabarits psycopg 3. Le prix courant et le point du jour s'écrivent **dans la m�
 ```sql
 -- Prix courant : la ligne est l'instantané de la dernière collecte.
 INSERT INTO card_prices
-  ("cardId", "variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade",
-   "price", "lowPrice", "highPrice", "saleCount", "median3d", "median7d", "median30d", "url")
+  ("cardId", "variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany",
+   "grade", "currency", "price", "lowPrice", "highPrice", "saleCount", "median3d", "median7d",
+   "median30d", "avg1d", "avg7d", "avg30d", "url")
 VALUES
-  (%(card_id)s, %(variant_id)s, %(source)s, %(marketplace)s, %(language)s, %(condition)s,
-   %(grading_company)s, %(grade)s, %(price)s, %(low_price)s, %(high_price)s, %(sale_count)s,
-   %(median_3d)s, %(median_7d)s, %(median_30d)s, %(url)s)
-ON CONFLICT ("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade")
+  (%(card_id)s, %(variant_id)s, %(source)s, %(market)s, %(marketplace)s, %(language)s, %(condition)s,
+   %(grading_company)s, %(grade)s, %(currency)s, %(price)s, %(low_price)s, %(high_price)s,
+   %(sale_count)s, %(median_3d)s, %(median_7d)s, %(median_30d)s, %(avg_1d)s, %(avg_7d)s, %(avg_30d)s,
+   %(url)s)
+ON CONFLICT ("variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany", "grade")
 DO UPDATE SET
   "price" = EXCLUDED."price",
   "lowPrice" = EXCLUDED."lowPrice",
@@ -438,6 +462,9 @@ DO UPDATE SET
   "median3d" = EXCLUDED."median3d",
   "median7d" = EXCLUDED."median7d",
   "median30d" = EXCLUDED."median30d",
+  "avg1d" = EXCLUDED."avg1d",
+  "avg7d" = EXCLUDED."avg7d",
+  "avg30d" = EXCLUDED."avg30d",
   "url" = EXCLUDED."url",
   "scrapedAt" = now(),
   "updatedAt" = now()
@@ -448,10 +475,10 @@ RETURNING "id";
 -- Point du jour : le rejouer le même jour le met à jour.
 INSERT INTO price_history
   ("cardPriceId", "recordedOn", "price", "lowPrice", "highPrice", "saleCount",
-   "median3d", "median7d", "median30d")
+   "median3d", "median7d", "median30d", "avg1d", "avg7d", "avg30d")
 VALUES
   (%(card_price_id)s, %(recorded_on)s, %(price)s, %(low_price)s, %(high_price)s, %(sale_count)s,
-   %(median_3d)s, %(median_7d)s, %(median_30d)s)
+   %(median_3d)s, %(median_7d)s, %(median_30d)s, %(avg_1d)s, %(avg_7d)s, %(avg_30d)s)
 ON CONFLICT ("cardPriceId", "recordedOn") DO UPDATE SET
   "price" = EXCLUDED."price",
   "lowPrice" = EXCLUDED."lowPrice",
@@ -460,6 +487,9 @@ ON CONFLICT ("cardPriceId", "recordedOn") DO UPDATE SET
   "median3d" = EXCLUDED."median3d",
   "median7d" = EXCLUDED."median7d",
   "median30d" = EXCLUDED."median30d",
+  "avg1d" = EXCLUDED."avg1d",
+  "avg7d" = EXCLUDED."avg7d",
+  "avg30d" = EXCLUDED."avg30d",
   "updatedAt" = now();
 ```
 
@@ -467,12 +497,12 @@ ON CONFLICT ("cardPriceId", "recordedOn") DO UPDATE SET
 -- Reprise d'historique : obtenir l'id du prix sans écraser le prix courant. Les valeurs ne servent
 -- que si le prix n'existe pas encore (prendre alors le point le plus récent et sa date).
 INSERT INTO card_prices
-  ("cardId", "variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade",
-   "price", "scrapedAt")
+  ("cardId", "variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany",
+   "grade", "currency", "price", "scrapedAt")
 VALUES
-  (%(card_id)s, %(variant_id)s, %(source)s, %(marketplace)s, %(language)s, %(condition)s,
-   %(grading_company)s, %(grade)s, %(price)s, %(scraped_at)s)
-ON CONFLICT ("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade")
+  (%(card_id)s, %(variant_id)s, %(source)s, %(market)s, %(marketplace)s, %(language)s, %(condition)s,
+   %(grading_company)s, %(grade)s, %(currency)s, %(price)s, %(scraped_at)s)
+ON CONFLICT ("variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany", "grade")
 DO UPDATE SET "variantId" = card_prices."variantId"
 RETURNING "id";
 ```
@@ -483,7 +513,7 @@ INSERT INTO collect_logs ("cardId", "source", "status", "errorMsg", "startedAt",
 VALUES (%(card_id)s, %(source)s, %(status)s, %(error_msg)s, %(started_at)s, now());
 ```
 
-- **Ce que la base fournit** : `id`, `createdAt`, `scrapedAt`, `currency` (`EUR`) et `collect_logs.method` (`api`) ont une valeur par défaut. **`updatedAt` est à écrire explicitement** à chaque `DO UPDATE`.
+- **Ce que la base fournit** : `id`, `createdAt`, `scrapedAt` et `collect_logs.method` (`api`) ont une valeur par défaut. **`updatedAt` est à écrire explicitement** à chaque `DO UPDATE`.
 - **`recordedOn`** : jour de la valeur, en UTC ; pour un historique importé, la date donnée par la source.
 - **`collect_logs`** : `status` vaut `success`, `error`, `skipped` ou `cache_hit` ; `cardId` reste `NULL` pour une tentative qui ne porte pas sur une seule carte. `errorMsg` ne contient ni secret, ni URL avec clé, ni message brut d'une bibliothèque : le type d'erreur et le code HTTP suffisent. Aucune purge n'est définie.
 - **Aucun `DELETE`** : un prix que la source ne donne plus reste en base, daté par `scrapedAt`. La base refuse de supprimer une variante qui a un prix, et un prix qui a un historique.
@@ -492,7 +522,9 @@ VALUES (%(card_id)s, %(source)s, %(status)s, %(error_msg)s, %(started_at)s, now(
 
 ### Côté lecture (backend)
 
-- La date d'un prix est `scrapedAt` ; la source affichée est `source` et `marketplace`.
+- La date d'un prix est `scrapedAt` ; la source affichée est `source` et `marketplace` ; un montant s'affiche avec sa `currency`.
+- **Une carte française se valorise avec un prix `fr`, une carte anglaise avec un prix `en`** : jamais l'un à la place de l'autre. Un prix absent reste absent.
+- Ne jamais additionner ni comparer des montants de devises différentes sans conversion explicite à la lecture. Quel marché valorise une collection, et dans quelle devise l'afficher, reste à décider (COLLR-818, COLLR-809).
 - Ne pas mélanger `cardmarket_unsold` (annonces) avec les prix de ventes.
 - Une entrée de collection **sans variante** n'a pas de prix désigné, et une entrée gradée a une note mais pas de société : les deux règles de valorisation restent à décider (COLLR-818, COLLR-809).
 

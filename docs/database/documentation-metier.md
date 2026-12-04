@@ -94,7 +94,7 @@ La carte et la variante d'une entrée ne changent jamais : pour corriger une err
 
 ### Cotation & Prix
 
-**`CARDPRICE`** — Dernier prix connu, en euros, d'une **variante** (ex: Dracaufeu Holo) pour une place de marché, une langue (`fr` ou `en`) et soit un état (`NM` à `DMG`), soit une gradation (société et note, ex: PSA 10). La variante est obligatoire. Cela permet de comparer les prix entre plateformes et d'alimenter l'estimation de prix.
+**`CARDPRICE`** — Dernier prix connu d'une **variante** (ex: Dracaufeu Holo) pour un marché (`US` en dollars, `EU` en euros, sans conversion), une place de marché, une langue (`fr` ou `en`) et soit un état (`NM` à `DMG`), soit une gradation (société et note, ex: PSA 10). La variante est obligatoire. Cela permet de comparer les prix entre plateformes et d'alimenter l'estimation de prix.
 
 **`PRICEHISTORY`** — Historique d'une entrée `CARDPRICE` : un point par jour (`cardPriceId` + `recordedOn`), ce qui permet d'afficher l'évolution du prix.
 
