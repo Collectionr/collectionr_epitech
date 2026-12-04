@@ -21,6 +21,8 @@
 # =============================================================================
 
 set -euo pipefail
+echo "TEST VOLONTAIRE COLLR-796 : deploy.sh cassé" >&2
+exit 1
 
 NAMESPACE="development"
 K3S_DIR="devops/k3s"
