@@ -12,6 +12,7 @@ on:
       - main
     paths:
       - 'microservices/tcg/**'
+      - '!microservices/tcg/tests/**'
       - '.github/workflows/_docker-multiarch.yaml'
       - '.github/workflows/docker-multiarch-check.yaml'
 
