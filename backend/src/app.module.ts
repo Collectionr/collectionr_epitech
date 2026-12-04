@@ -12,6 +12,7 @@ import { CatalogueModule } from './modules/catalogue/CatalogueModule';
 import { AuditContextGuard } from './modules/audit/interface/guards/AuditContextGuard';
 import { AuthModule } from './modules/auth/AuthModule';
 import { CollectionModule } from './modules/collection/CollectionModule';
+import { ScanModule } from './modules/scan/ScanModule';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { CollectionModule } from './modules/collection/CollectionModule';
     AuthModule,
     CatalogueModule,
     CollectionModule,
+    ScanModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
