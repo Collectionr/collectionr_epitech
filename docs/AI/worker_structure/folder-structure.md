@@ -71,8 +71,8 @@ Le worker applique le contrat : il prend les jobs dans Redis OCR, écrit `result
 | Rôle | Première vision | Emplacement retenu |
 |---|---|---|
 | Écouter Redis et prendre les jobs | `workers/ocr/consumer.py` | `app/jobs/` |
-| Charger le modèle et analyser l'image | `workers/ocr/inference.py` | `app/inference/qwen_model.py` (chargement, inférence) et `app/inference/qwen_engine.py` (déroulé d'une lecture) |
-| Structurer le résultat brut | `workers/ocr/postprocessing.py` | `app/inference/postprocessing.py` (contrôle de chaque champ, score de confiance) ; la consigne donnée au modèle est dans `app/inference/prompt.py` |
+| Charger le modèle et analyser l'image | `workers/ocr/inference.py` | `app/inference/qwen_model.py` (chargement, découpe de l'image, inférence) et `app/inference/qwen_engine.py` (déroulé d'une lecture : l'image entière, puis le bas de la carte agrandi) |
+| Structurer le résultat brut | `workers/ocr/postprocessing.py` | `app/inference/postprocessing.py` (contrôle de chaque champ, score de confiance) ; les consignes données au modèle sont dans `app/inference/prompt.py` |
 | Lire et écrire dans le Shared Volume | `workers/ocr/volume.py` | `app/jobs/volume.py` |
 | Connexion Redis, configuration | `shared/redis_client.py`, `shared/config.py` | `app/core/` |
 | Connexion PostgreSQL | `shared/db.py` | Retirée : le worker n'écrit pas en base pour le scan unitaire ([contrat §1](../workflow/contrat-backend-worker-ocr.md#1-principes)) |
