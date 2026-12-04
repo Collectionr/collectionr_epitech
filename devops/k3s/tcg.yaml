@@ -49,6 +49,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
         # Utilisateur "tcg" créé par le Dockerfile du microservice.
         runAsUser: 10001
         runAsGroup: 10001
@@ -61,6 +64,9 @@ spec:
               containerPort: 8000
           securityContext:
             allowPrivilegeEscalation: false
+            # Aucun droit Linux supplémentaire (port > 1024, aucun changement de propriétaire).
+            capabilities:
+              drop: ["ALL"]
           # Réglages non secrets : ConfigMap tcg-config (ci-dessus).
           envFrom:
             - configMapRef:

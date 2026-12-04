@@ -54,6 +54,9 @@ spec:
           automountServiceAccountToken: false
           securityContext:
             runAsNonRoot: true
+            # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+            seccompProfile:
+              type: RuntimeDefault
             runAsUser: 1000
             runAsGroup: 1000
           containers:
@@ -64,6 +67,9 @@ spec:
               command: ["npm", "run", "--silent", "purge:accounts"]
               securityContext:
                 allowPrivilegeEscalation: false
+                # Aucun droit Linux supplémentaire (pas de port, aucun changement de propriétaire).
+                capabilities:
+                  drop: ["ALL"]
               # Réglages non secrets : les mêmes que l'API (devops/k3s/backend-config.yaml).
               envFrom:
                 - configMapRef:
