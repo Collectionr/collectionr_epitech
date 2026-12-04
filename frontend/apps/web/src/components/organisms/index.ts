@@ -2,5 +2,13 @@ export { LoginForm } from './LoginForm';
 export type { LoginFormProps, LoginFormValues } from './LoginForm';
 export { Sidebar } from './Sidebar';
 export type { SidebarDestinations, SidebarProps } from './Sidebar';
+export { SignupIdentityStep } from './SignupIdentityStep';
+export type {
+  SignupIdentityErrors,
+  SignupIdentityStepProps,
+  SignupIdentityValues,
+} from './SignupIdentityStep';
+export { SignupSecurityStep } from './SignupSecurityStep';
+export type { SignupSecurityStepProps, SignupSecurityValues } from './SignupSecurityStep';
 export { Topbar } from './Topbar';
 export type { TopbarBreadcrumb, TopbarProps } from './Topbar';

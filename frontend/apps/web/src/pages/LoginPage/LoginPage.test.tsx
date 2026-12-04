@@ -1,8 +1,10 @@
 import { onlineManager } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
+import type { InitialEntry } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { createAccountCreatedState } from '@/router/accountCreatedState';
 import { appRoutes } from '@/router/router';
 import { createAuthHarness, TEST_USER } from '@shared/hooks/mocks/createAuthHarness';
 import { ApiError, NetworkError } from '@shared/services';
@@ -13,7 +15,7 @@ const SESSION = { user: TEST_USER, accessToken: 'acces-1', refreshToken: 'renouv
 type LoginHandler = (options: ApiRequestOptions | undefined) => Promise<unknown>;
 
 /** Visiteur anonyme (aucun jeton) sur la page de connexion, avec le back simulé de `/auth/login`. */
-function renderLoginPage(login: LoginHandler, path = '/connexion') {
+function renderLoginPage(login: LoginHandler, path: InitialEntry = '/connexion') {
   const harness = createAuthHarness({ '/auth/login': login });
   const router = createMemoryRouter(appRoutes, { initialEntries: [path] });
   render(<RouterProvider router={router} />, { wrapper: harness.wrapper });
@@ -186,5 +188,79 @@ describe('LoginPage', () => {
     const notice = await screen.findByRole('status');
     expect(notice.textContent).toBe('Votre session a expiré, reconnectez-vous.');
     expect(notice.closest('form')).not.toBeNull();
+  });
+
+  describe('après une inscription', () => {
+    const ARRIVAL = {
+      pathname: '/connexion',
+      search: '?redirect=%2Fprofil',
+      state: createAccountCreatedState('ash@exemple.fr'),
+    };
+
+    const NOTICE = 'Compte créé, vous pouvez vous connecter.';
+
+    function emailInput(): HTMLInputElement {
+      return screen.getByLabelText(/Adresse e-mail/);
+    }
+
+    /** Le message, une fois la page chargée : l'écran de chargement porte aussi `role="status"`. */
+    async function findNotice(): Promise<HTMLElement> {
+      const text = await screen.findByText(NOTICE);
+      const notice = text.closest<HTMLElement>('[role="status"]');
+      if (!notice) {
+        throw new Error('Message hors région role="status"');
+      }
+      return notice;
+    }
+
+    it('confirme la création du compte et préremplit l’e-mail', async () => {
+      renderLoginPage(async () => SESSION, ARRIVAL);
+
+      const notice = await findNotice();
+      expect(notice.textContent).toBe(NOTICE);
+      expect(notice.closest('form')).not.toBeNull();
+      expect(emailInput().value).toBe('ash@exemple.fr');
+    });
+
+    it('vide l’état d’historique après lecture, sans perdre l’adresse ni le message affichés', async () => {
+      const { router } = renderLoginPage(async () => SESSION, ARRIVAL);
+
+      await findNotice();
+
+      await waitFor(() => expect(router.state.location.state).toBeNull());
+      expect(router.state.historyAction).toBe('REPLACE');
+      expect(router.state.location.pathname).toBe('/connexion');
+      expect(router.state.location.search).toBe('?redirect=%2Fprofil');
+      expect(screen.getByText(NOTICE)).toBeDefined();
+      expect(emailInput().value).toBe('ash@exemple.fr');
+    });
+
+    it('ne réaffiche ni le message ni l’e-mail au rechargement', async () => {
+      const first = renderLoginPage(async () => SESSION, ARRIVAL);
+      await findNotice();
+      await waitFor(() => expect(first.router.state.location.state).toBeNull());
+      const { pathname, search, state } = first.router.state.location;
+      cleanup();
+
+      // Rechargement : même entrée d'historique, état compris, relue par un nouveau routeur.
+      renderLoginPage(async () => SESSION, { pathname, search, state });
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Connexion' })).toBeDefined();
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      expect(emailInput().value).toBe('');
+    });
+
+    it('garde la connexion vers la page demandée avec l’e-mail prérempli', async () => {
+      const { router } = renderLoginPage(async () => SESSION, ARRIVAL);
+      await findNotice();
+
+      fireEvent.change(screen.getByLabelText(/^Mot de passe/), { target: { value: 'pikachu25' } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Se connecter/ }));
+      });
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Profil' })).toBeDefined();
+      expect(router.state.location.pathname).toBe('/profil');
+    });
   });
 });

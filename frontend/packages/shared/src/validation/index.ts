@@ -4,6 +4,8 @@ export {
   validateEmail,
   validateLoginPassword,
   validateNewPassword,
+  validatePasswordConfirmation,
+  validateTermsAccepted,
   validateUsername,
 } from './authValidation';
 export {

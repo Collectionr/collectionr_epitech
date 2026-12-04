@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { createElement } from 'react';
+import type { ReactNode, Ref } from 'react';
 
 import { fontWeights } from '@shared/tokens';
 
@@ -35,6 +36,13 @@ interface TextBaseProps {
   as?: TextElement;
   /** Limite le texte à une ligne et ajoute une ellipse. */
   truncate?: boolean;
+  /** Référence vers l'élément rendu, pour y placer le focus (titre d'une étape de formulaire…). */
+  ref?: Ref<HTMLElement>;
+  /**
+   * `-1` seulement : l'élément peut recevoir le focus par programme (`focus()`), jamais au clavier.
+   * Un texte n'est pas une commande, il n'entre pas dans l'ordre de tabulation.
+   */
+  tabIndex?: -1;
 }
 
 /** Propriétés de Text : Signal n'est accepté que sur display, h1 et h2. */
@@ -91,6 +99,8 @@ export function Text({
   weight,
   as,
   truncate = false,
+  ref,
+  tabIndex,
   children,
 }: TextProps) {
   const Element = as ?? DEFAULT_ELEMENTS[variant];
@@ -104,5 +114,7 @@ export function Text({
     .filter(Boolean)
     .join(' ');
 
-  return <Element className={className}>{children}</Element>;
+  // createElement plutôt que JSX : la balise varie selon `as`, et JSX exigerait une ref propre à
+  // chaque balise possible. Toutes rendent un HTMLElement, ce que type `ref`.
+  return createElement(Element, { ref, tabIndex, className }, children);
 }
