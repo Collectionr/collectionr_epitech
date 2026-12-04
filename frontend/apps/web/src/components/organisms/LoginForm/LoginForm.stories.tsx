@@ -20,6 +20,12 @@ const SESSION_EXPIRED_NOTICE = (
   </div>
 );
 
+const ACCOUNT_CREATED_NOTICE = (
+  <div role="status">
+    <Text variant="body">Compte créé, vous pouvez vous connecter.</Text>
+  </div>
+);
+
 const meta = {
   title: 'LoginForm',
   component: LoginForm,
@@ -64,6 +70,12 @@ export const Echec: Story = {
 export const SessionExpiree: Story = {
   name: 'Session expirée',
   args: { notice: SESSION_EXPIRED_NOTICE },
+};
+
+/** Arrivée juste après l'inscription : message et e-mail prérempli. */
+export const CompteCree: Story = {
+  name: 'Compte créé',
+  args: { notice: ACCOUNT_CREATED_NOTICE, initialEmail: 'ash@exemple.fr' },
 };
 
 /** Emplacement de la connexion sociale, sous le séparateur « ou ». */
