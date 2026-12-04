@@ -15,6 +15,7 @@ interface Printing {
 
 interface PriceWrite extends Printing {
   readonly source?: string;
+  readonly market?: string;
   readonly marketplace?: string;
   readonly language?: string;
   readonly condition?: string | null;
@@ -24,6 +25,7 @@ interface PriceWrite extends Printing {
   readonly price?: number;
   readonly lowPrice?: number | null;
   readonly saleCount?: number | null;
+  readonly avg7d?: number | null;
 }
 
 async function upsertPrice(write: PriceWrite): Promise<string> {
@@ -31,29 +33,34 @@ async function upsertPrice(write: PriceWrite): Promise<string> {
     cardId,
     variantId,
     source = 'poketrace',
+    market = 'EU',
     marketplace = 'cardmarket',
     language = 'en',
     condition = 'NM',
     gradingCompany = null,
     grade = null,
-    currency = 'EUR',
+    currency = market === 'US' ? 'USD' : 'EUR',
     price = 45,
     lowPrice = null,
     saleCount = null,
+    avg7d = null,
   } = write;
   const rows = await prisma.$queryRaw<{ id: string }[]>`
     INSERT INTO card_prices
-      ("cardId", "variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade",
-       "currency", "price", "lowPrice", "saleCount")
+      ("cardId", "variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany",
+       "grade", "currency", "price", "lowPrice", "saleCount", "avg7d")
     VALUES
-      (${cardId}::uuid, ${variantId}::uuid, ${source}, ${marketplace}, ${language}::"CardLanguage",
-       ${condition}::"CardCondition", ${gradingCompany}::text, ${grade}::numeric,
-       ${currency}, ${price}::numeric, ${lowPrice}::numeric, ${saleCount}::integer)
-    ON CONFLICT ("variantId", "source", "marketplace", "language", "condition", "gradingCompany", "grade")
+      (${cardId}::uuid, ${variantId}::uuid, ${source}, ${market}::"PriceMarket", ${marketplace},
+       ${language}::"CardLanguage", ${condition}::"CardCondition", ${gradingCompany}::text,
+       ${grade}::numeric, ${currency}, ${price}::numeric, ${lowPrice}::numeric, ${saleCount}::integer,
+       ${avg7d}::numeric)
+    ON CONFLICT
+      ("variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany", "grade")
     DO UPDATE SET
       "price" = EXCLUDED."price",
       "lowPrice" = EXCLUDED."lowPrice",
       "saleCount" = EXCLUDED."saleCount",
+      "avg7d" = EXCLUDED."avg7d",
       "scrapedAt" = now(),
       "updatedAt" = now()
     RETURNING "id"`;
@@ -126,7 +133,7 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
 
       const [row] = await pricesOfCard();
       expect(row.id).toBe(id);
-      expect(row).toMatchObject({ currency: 'EUR', lowPrice: null, median7d: null, url: null });
+      expect(row).toMatchObject({ lowPrice: null, median7d: null, avg7d: null, url: null });
       expect(row.scrapedAt).toBeInstanceOf(Date);
     });
 
@@ -166,11 +173,53 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
       ]);
     });
 
+    it('keeps the US and the European price of a card apart, each in its own currency', async () => {
+      await upsertPrice({ ...printing, market: 'EU', marketplace: 'cardmarket', price: 45 });
+      await upsertPrice({ ...printing, market: 'US', marketplace: 'tcgplayer', price: 60 });
+
+      const rows = await pricesOfCard();
+      expect(rows.map((row) => [row.market, row.currency, row.price.toNumber()])).toEqual([
+        ['EU', 'EUR', 45],
+        ['US', 'USD', 60],
+      ]);
+    });
+
+    it('stores French eBay sales as a French price of the US market, in dollars', async () => {
+      const ebay = { ...printing, market: 'US', marketplace: 'ebay' };
+      await upsertPrice({ ...ebay, language: 'fr', price: 610.5 });
+      await upsertPrice({ ...ebay, language: 'en', price: 1100 });
+
+      const rows = await pricesOfCard();
+      expect(rows.map((row) => [row.language, row.currency, row.price.toNumber()])).toEqual([
+        ['fr', 'USD', 610.5],
+        ['en', 'USD', 1100],
+      ]);
+    });
+
+    it('stores the rolling averages and replaces them on replay', async () => {
+      await upsertPrice({ ...printing, avg7d: 44.2 });
+      await upsertPrice({ ...printing, avg7d: 46.1 });
+
+      const rows = await pricesOfCard();
+      expect(rows.map((row) => row.avg7d?.toNumber())).toEqual([46.1]);
+    });
+
+    it('has no default currency: the worker has to state it', async () => {
+      await expect(
+        prisma.$executeRaw`
+          INSERT INTO card_prices
+            ("cardId", "variantId", "source", "market", "marketplace", "language", "condition", "price")
+          VALUES (${printing.cardId}::uuid, ${printing.variantId}::uuid, 'poketrace', 'EU', 'cardmarket',
+                  'en', 'NM', 45)`,
+      ).rejects.toThrow(/currency|null value|not-null/i);
+    });
+
     it('keeps apart two prices that differ by one part of their identity', async () => {
       await upsertPrice(printing);
       await upsertPrice(reverse);
       await upsertPrice({ ...printing, source: 'other_source' });
-      await upsertPrice({ ...printing, marketplace: 'tcgplayer' });
+      await upsertPrice({ ...printing, marketplace: 'cardmarket_unsold' });
+      await upsertPrice({ ...printing, market: 'US' });
       await upsertPrice({ ...printing, condition: 'LP' });
       const graded = { ...printing, condition: null };
       await upsertPrice({ ...graded, gradingCompany: 'PSA', grade: 10 });
@@ -178,7 +227,7 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
       await upsertPrice({ ...graded, gradingCompany: 'BGS', grade: 9 });
       await upsertPrice({ ...graded, gradingCompany: 'BGS', grade: 9.5 });
 
-      await expect(pricesOfCard()).resolves.toHaveLength(9);
+      await expect(pricesOfCard()).resolves.toHaveLength(10);
     });
 
     it.each<[string, Partial<PriceWrite>, RegExp]>([
@@ -210,7 +259,14 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
       ],
       ['a source with a capital', { source: 'PokeTrace' }, /card_prices_source_format/],
       ['an empty marketplace', { marketplace: '' }, /card_prices_marketplace_format/],
-      ['an amount in dollars', { currency: 'USD' }, /card_prices_currency_eur/],
+      ['dollars on the European market', { currency: 'USD' }, /card_prices_market_currency/],
+      [
+        'an amount converted to euros on the US market',
+        { market: 'US', currency: 'EUR' },
+        /card_prices_market_currency/,
+      ],
+      ['a third currency', { currency: 'GBP' }, /card_prices_market_currency/],
+      ['an unknown market', { market: 'JP', currency: 'EUR' }, /PriceMarket/],
       ['a price of zero', { price: 0 }, /card_prices_price_positive/],
       ['MINT, which is written NM', { condition: 'MINT' }, /CardCondition/],
       ['a language out of scope', { language: 'de' }, /CardLanguage/],
