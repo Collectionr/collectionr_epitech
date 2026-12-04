@@ -224,6 +224,25 @@ describe('SignupPage', () => {
     },
   );
 
+  // Comportement visible : aucun mot de passe ne revient après un échec. Le test ne vérifie pas la
+  // copie gardée par la page, que « Précédent » remplace par la saisie déjà vidée de l'étape 2.
+  it('ne renvoie pas les mots de passe après une erreur 503, en revenant de l’étape 1', async () => {
+    renderSignupPage(() =>
+      Promise.reject(new ApiError({ status: 503, code: 'Unavailable', message: 'Unavailable' })),
+    );
+    await completeIdentity();
+    completeSecurity();
+    await submitSecurity();
+    await screen.findByText(/momentanément indisponible/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+
+    expect(field(/^Mot de passe/).value).toBe('');
+    expect(field(/^Confirmation du mot de passe/).value).toBe('');
+    expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+  });
+
   it('garde l’identité après une erreur de l’étape 2 et n’y réaffiche pas l’erreur au retour', async () => {
     renderSignupPage(() =>
       Promise.reject(new ApiError({ status: 503, code: 'Unavailable', message: 'Unavailable' })),

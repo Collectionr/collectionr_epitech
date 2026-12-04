@@ -87,7 +87,9 @@ export function SignupPage() {
     } catch (error) {
       const { field, message } = translateAuthError(error);
       if (field === undefined) {
-        // Message dans l'alerte de l'étape 2, qui vide ses mots de passe sur ce rejet.
+        // Message dans l'alerte de l'étape 2, qui vide ses mots de passe sur ce rejet : la saisie
+        // gardée ici les oublie aussi, seule la case reste.
+        setSecurity({ ...values, password: '', confirmation: '' });
         throw error;
       }
       // Pseudo ou e-mail déjà pris : retour à l'étape 1, message sur le champ. Les mots de passe,
