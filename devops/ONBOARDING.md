@@ -33,7 +33,7 @@ Estimations pour une **première installation**, avec une connexion correcte (la
 
 - `setup-*.sh` : installe K3s, **une fois** par poste.
 - `deploy.sh` : lance les services dans le cluster (complet ou `--light`).
-- `dev.sh` : ouvre 2 tunnels vers les bases, **seulement pour coder**.
+- `dev.sh` : ouvre 3 tunnels vers les bases, **seulement pour coder**.
 
 ---
 
@@ -520,7 +520,7 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `Cannot find module 'pino-pretty'` | `NODE_ENV` n'est pas `production` dans le conteneur | Vérifie `NODE_ENV=production` dans le manifest | DevOps |
 | `Can't reach database server at localhost:5432` (Prisma) | Tunnel PostgreSQL fermé | Rouvre le tunnel (terminal 1 des migrations, ou `dev.sh`) | §3.4 · §6 |
 | `address already in use` (port-forward) | Un autre tunnel utilise déjà ce port | Ferme l'autre terminal (un seul tunnel par port) | §6 |
-| `dev.sh` : « Un tunnel n'a pas démarré » | Port 5432 ou 6379 déjà pris | Arrête ton PostgreSQL/Redis local ou l'autre `dev.sh` | §6 |
+| `dev.sh` : « Un tunnel n'a pas démarré » | Port 5432, 6379 ou 6380 déjà pris | Arrête ton PostgreSQL/Redis local ou l'autre `dev.sh` | §6 |
 | `/health` → `degraded` | Une dépendance (souvent Redis) ne répond pas | Vérifier `dev.sh` (T1) et `REDIS_URL` | §6 |
 | `NOAUTH Authentication required` | Mauvais mot de passe dans `REDIS_URL` | Recopier depuis le Secret | §6 étape 3 |
 | `JWT_SECRET looks like a placeholder` | Valeur d'exemple de `.env.example` | Générer une clé | §6 étape 3 |
