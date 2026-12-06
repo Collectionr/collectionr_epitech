@@ -60,6 +60,22 @@ Toutes les commandes se lancent depuis `backend/`, contre la base pointée par `
 
 Comptes de démo (créés par `prisma:seed` selon `SEED_DEMO_DATA=true|false` ; sans cette variable, créés sauf si `NODE_ENV=production`, et une autre valeur arrête le seed) : `admin@collectionr.test` (rôle `ADMIN`) et `user1@collectionr.test` à `user9@collectionr.test` (rôle `USER`). Mot de passe commun : `Test!1234`, ou la valeur de `SEED_DEMO_PASSWORD` si elle est définie au lancement du seed. Chaque compte a une collection « Ma collection » de 150 à 500 cartes distinctes tirées du catalogue, de façon déterministe (mêmes données à chaque base neuve). Code dans `prisma/demo/`.
 
+### Migrations et seed depuis une image (étape `tools` du Dockerfile)
+
+L'image d'exécution ne contient ni `prisma/` ni `ts-node`. L'étape `tools` du `Dockerfile` (construite sur l'étape `build`, utilisateur non-root) permet d'appliquer les migrations et le seed sans Node.js local ni tunnel. `docker build backend/` produit toujours l'image d'exécution.
+
+```bash
+docker build --target tools -t collectionr-backend-tools backend/
+
+# Migrations (commande par défaut : npx prisma migrate deploy)
+docker run --rm -e DATABASE_URL=postgresql://... collectionr-backend-tools
+
+# Seed
+docker run --rm -e DATABASE_URL=postgresql://... collectionr-backend-tools npm run prisma:seed
+```
+
+Les variables du seed (`SEED_DEMO_DATA`, `SEED_DEMO_PASSWORD`) se passent avec `-e`, comme ci-dessus.
+
 Pièges :
 
 - En changeant de branche, l'historique des migrations peut ne plus correspondre à ta base locale. Lance `npx prisma migrate status` d'abord. Si `npm run prisma:migrate` propose un reset, lis bien le message avant de répondre « y » : le reset efface toutes les données.
