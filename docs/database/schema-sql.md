@@ -376,7 +376,7 @@ ON CONFLICT ("cardId", "tcgdexVariantId") DO UPDATE SET
 
 ## Prix : contrat d'interface (COLLR-799)
 
-`CARDPRICE`, `PRICEHISTORY` et `COLLECTLOG` sont possédées et migrées par le backend (Prisma, tables `card_prices`, `price_history`, `collect_logs`, migrations `20261204120000_add_card_prices` et `20261204140000_keep_native_price_currency`). Les workers TCG ne créent ni ne modifient aucune table : ils écrivent en SQL brut selon les règles ci-dessous, le backend lit. Détails et décisions : ADR-019 dans `.claude/contexts/architecture.md`. Ce contrat remplace les modèles de `docs/microservices/marketplace/marketplace-scraper.md` §6.
+`CARDPRICE`, `PRICEHISTORY` et `COLLECTLOG` sont possédées et migrées par le backend (Prisma, tables `card_prices`, `price_history`, `collect_logs`, migrations `20261204120000_add_card_prices`, `20261204140000_keep_native_price_currency` et `20261206120000_add_mint_and_aggregated_prices`). Les workers TCG ne créent ni ne modifient aucune table : ils écrivent en SQL brut selon les règles ci-dessous, le backend lit. Détails et décisions : ADR-019 dans `.claude/contexts/architecture.md`. Ce contrat remplace les modèles de `docs/microservices/marketplace/marketplace-scraper.md` §6.
 
 | Table | Contenu | Clé de l'UPSERT |
 |-------|---------|-----------------|
@@ -389,21 +389,21 @@ ON CONFLICT ("cardId", "tcgdexVariantId") DO UPDATE SET
 | Colonne | Règle |
 |---------|-------|
 | `variantId` | Obligatoire : un prix est toujours celui d'une impression (`variants.id`). `cardId` doit être la carte de cette variante (clé étrangère composite). |
-| `source` | Fournisseur interrogé, en minuscules : `poketrace`. |
+| `source` | Fournisseur interrogé, en minuscules : `poketrace`, seule source écrite en base. Les archives TCGCSV servent à entraîner le modèle de prédiction hors base : aucune ligne `tcgcsv` n'est écrite (ADR-019). |
 | `market` | `US` ou `EU`, comme PokeTrace. Un prix américain et un prix européen sont deux prix différents. |
 | `marketplace` | Place de marché dont le fournisseur tire la valeur, en minuscules. Noms de PokeTrace : `tcgplayer`, `ebay`, `fanatics` (marché `US`), `cardmarket`, `cardmarket_unsold` (marché `EU` ; `unsold` = annonces en cours, pas des ventes). Deux places donnent deux prix. |
 | `language` | Langue de la carte physique : `fr` ou `en`, comme `card_entries`. **Indépendante du marché** : voir ci-dessous. |
-| `condition` | État d'une carte non gradée ; `NULL` pour un prix gradé. |
-| `gradingCompany` | Société de gradation en majuscules (`PSA`, `BGS`, `CGC`…) ; `NULL` pour un prix non gradé. Liste ouverte. |
-| `grade` | Note de 0 à 10, une décimale (`decimal(3,1)`) ; `NULL` pour un prix non gradé. |
+| `condition` | État d'une carte non gradée (`PriceCondition` : `MINT`, `NM`, `LP`, `MP`, `HP`, `DMG`) ; `NULL` pour un prix gradé et pour un prix agrégé. |
+| `gradingCompany` | Société de gradation en majuscules (`PSA`, `BGS`, `CGC`…) ; `NULL` pour un prix non gradé ou agrégé. Liste ouverte. |
+| `grade` | Note de 0 à 10, une décimale (`decimal(3,1)`) ; `NULL` pour un prix non gradé ou agrégé. |
 
-La base refuse un prix qui n'a ni état ni note, ou les deux à la fois. La clé est déclarée `NULLS NOT DISTINCT` (PostgreSQL 15 ou plus) : sans cela deux `NULL` seraient différents et chaque rejeu ajouterait un doublon.
+Un prix est **brut** (un état), **gradé** (une société **et** une note) ou **agrégé** (ni état, ni société, ni note : la note `AGGREGATED` de PokeTrace, qui mélange tous les états, par exemple le prix principal de Cardmarket). La base refuse un état avec une note, et une société sans note ou l'inverse. La clé est déclarée `NULLS NOT DISTINCT` (PostgreSQL 15 ou plus) : sans cela deux `NULL` seraient différents et chaque rejeu ajouterait un doublon.
 
 ### Référentiels d'état, de langue et de variante
 
 | Valeur reçue | `condition` | `gradingCompany` | `grade` |
 |--------------|-------------|------------------|---------|
-| `MINT` | `NM` | | |
+| `MINT` | `MINT` | | |
 | `NM`, `NEAR_MINT` | `NM` | | |
 | `LP`, `LIGHTLY_PLAYED` | `LP` | | |
 | `MP`, `MODERATELY_PLAYED` | `MP` | | |
@@ -412,8 +412,10 @@ La base refuse un prix qui n'a ni état ni note, ou les deux à la fois. La clé
 | `PSA10`, `PSA_10` | | `PSA` | `10` |
 | `PSA9`, `PSA_9` | | `PSA` | `9` |
 | `BGS_9_5` | | `BGS` | `9.5` |
+| `AGGREGATED` | | | |
 
-- **État** : même enum `CardCondition` que les cartes en collection. Il n'a pas de `MINT` : un prix `MINT` s'écrit `NM`. Si une même collecte donne `MINT` et `NM`, écrire le `NM`.
+- **État** : enum `PriceCondition`, propre aux prix. Il reprend les états des cartes en collection (`NM`, `LP`, `MP`, `HP`, `DMG`) et ajoute `MINT`, que PokeTrace distingue de `NEAR_MINT` (essai avec une clé gratuite, 04/12/2026) et que les collections ne connaissent pas. `MINT` et `NM` sont deux prix différents : ne jamais écrire l'un sous l'autre.
+- **Prix agrégé** : `AGGREGATED` s'écrit avec `condition`, `gradingCompany` et `grade` à `NULL`. Ce n'est le prix d'aucun état en particulier.
 - **Noms PokeTrace** : la documentation publique ne cite que `NEAR_MINT` pour les états bruts, et pas d'écriture des notes décimales (consultation du 04/12/2026). Les autres orthographes sont à vérifier avec une clé. **Une valeur inconnue est écartée et journalisée, jamais approchée.**
 - **Notes « premium »** (`BGS_10_BLACK_LABEL`, `CGC_10_PRISTINE`…) : ne pas utiliser `designations=split`. La clé ne distingue pas la mention, la note regroupée (`BGS` `10`) est la seule stockée.
 - **Langue** : `EN` → `en`, `FR` → `fr`, toute autre langue est écartée. **Une carte anglaise et la même carte française n'ont pas le même prix : un prix n'est jamais écrit sous une autre langue que la sienne, ni sous une langue supposée.**
@@ -494,8 +496,9 @@ ON CONFLICT ("cardPriceId", "recordedOn") DO UPDATE SET
 ```
 
 ```sql
--- Reprise d'historique : obtenir l'id du prix sans écraser le prix courant. Les valeurs ne servent
--- que si le prix n'existe pas encore (prendre alors le point le plus récent et sa date).
+-- Reprise d'historique (non utilisée par la collecte quotidienne, qui n'importe aucun passé : ADR-019) :
+-- obtenir l'id du prix sans écraser le prix courant. Les valeurs ne servent que si le prix n'existe pas
+-- encore (prendre alors le point le plus récent et sa date).
 INSERT INTO card_prices
   ("cardId", "variantId", "source", "market", "marketplace", "language", "condition", "gradingCompany",
    "grade", "currency", "price", "scrapedAt")
@@ -526,6 +529,7 @@ VALUES (%(card_id)s, %(source)s, %(status)s, %(error_msg)s, %(started_at)s, now(
 - **Une carte française se valorise avec un prix `fr`, une carte anglaise avec un prix `en`** : jamais l'un à la place de l'autre. Un prix absent reste absent.
 - Ne jamais additionner ni comparer des montants de devises différentes sans conversion explicite à la lecture. Quel marché valorise une collection, et dans quelle devise l'afficher, reste à décider (COLLR-818, COLLR-809).
 - Ne pas mélanger `cardmarket_unsold` (annonces) avec les prix de ventes.
+- Une carte en collection à l'état `NM` se lit avec le prix `NM`, jamais avec `MINT` ni avec un prix agrégé : les collections n'ont pas de `MINT`, et un prix agrégé n'est celui d'aucun état.
 - Une entrée de collection **sans variante** n'a pas de prix désigné, et une entrée gradée a une note mais pas de société : les deux règles de valorisation restent à décider (COLLR-818, COLLR-809).
 
 > **À valider avant la mise en production** : le droit de conserver l'historique des prix. `marketplace-scraper.md` §11 ne prévoit qu'un cache court pour les prix relayés et marque le stockage PokeTrace « à confirmer ». En cas de refus, `price_history` ne doit pas être alimentée.
