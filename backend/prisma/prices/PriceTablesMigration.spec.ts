@@ -66,7 +66,7 @@ describe('add_card_prices migration', () => {
       );
     });
 
-    it('uses the same states and languages as the cards in a collection', () => {
+    it('first used the same states and languages as the cards in a collection', () => {
       const collections = readMigration('20261106120000_add_collections');
 
       expect(enumValues(collections, 'CardCondition')).toEqual([...CARD_CONDITIONS]);
@@ -123,5 +123,47 @@ describe('keep_native_price_currency migration', () => {
     for (const column of ['avg1d', 'avg7d', 'avg30d']) {
       expect(alter).toContain(`"${column}" DECIMAL(10,2)`);
     }
+  });
+});
+
+describe('add_mint_and_aggregated_prices migration', () => {
+  const sql = readMigration('20261206120000_add_mint_and_aggregated_prices');
+
+  it('runs after the migrations that created and reworked the price tables', () => {
+    const names = readdirSync(MIGRATIONS_DIRECTORY)
+      .filter((name) => /^\d{14}_/.test(name))
+      .sort();
+
+    expect(names.indexOf('20261206120000_add_mint_and_aggregated_prices')).toBeGreaterThan(
+      names.indexOf('20261204140000_keep_native_price_currency'),
+    );
+  });
+
+  it('gives the prices their own condition enum, with MINT, and leaves the collections alone', () => {
+    expect(enumValues(sql, 'PriceCondition')).toEqual(['MINT', ...CARD_CONDITIONS]);
+    expect(sql).toContain('ALTER COLUMN "condition" TYPE "PriceCondition"');
+    expect(sql).not.toContain('card_entries');
+    expect(sql).not.toMatch(/"CardCondition"/);
+  });
+
+  it('keeps the values already written when the column changes type', () => {
+    expect(sql).toContain('USING ("condition"::text::"PriceCondition")');
+  });
+
+  it('accepts a raw, a graded or an aggregated price, never half a grade', () => {
+    const check = /ADD CONSTRAINT "card_prices_condition_or_grade" CHECK \(([\s\S]*?)\n\);/.exec(
+      sql,
+    )?.[1];
+
+    expect(sql).toContain('DROP CONSTRAINT "card_prices_condition_or_grade"');
+    expect(check).toContain(
+      `("condition" IS NOT NULL AND "gradingCompany" IS NULL AND "grade" IS NULL)`,
+    );
+    expect(check).toContain(
+      `("condition" IS NULL AND "gradingCompany" IS NOT NULL AND "grade" IS NOT NULL)`,
+    );
+    expect(check).toContain(
+      `("condition" IS NULL AND "gradingCompany" IS NULL AND "grade" IS NULL)`,
+    );
   });
 });

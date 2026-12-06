@@ -51,7 +51,7 @@ async function upsertPrice(write: PriceWrite): Promise<string> {
        "grade", "currency", "price", "lowPrice", "saleCount", "avg7d")
     VALUES
       (${cardId}::uuid, ${variantId}::uuid, ${source}, ${market}::"PriceMarket", ${marketplace},
-       ${language}::"CardLanguage", ${condition}::"CardCondition", ${gradingCompany}::text,
+       ${language}::"CardLanguage", ${condition}::"PriceCondition", ${gradingCompany}::text,
        ${grade}::numeric, ${currency}, ${price}::numeric, ${lowPrice}::numeric, ${saleCount}::integer,
        ${avg7d}::numeric)
     ON CONFLICT
@@ -226,8 +226,33 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
       await upsertPrice({ ...graded, gradingCompany: 'PSA', grade: 9 });
       await upsertPrice({ ...graded, gradingCompany: 'BGS', grade: 9 });
       await upsertPrice({ ...graded, gradingCompany: 'BGS', grade: 9.5 });
+      await upsertPrice({ ...printing, condition: 'MINT' });
+      await upsertPrice({ ...printing, condition: null });
 
-      await expect(pricesOfCard()).resolves.toHaveLength(10);
+      await expect(pricesOfCard()).resolves.toHaveLength(12);
+    });
+
+    it('keeps the MINT price of a card apart from its Near Mint price', async () => {
+      await upsertPrice({ ...printing, condition: 'NM', price: 45 });
+      await upsertPrice({ ...printing, condition: 'MINT', price: 60 });
+
+      const rows = await pricesOfCard();
+      expect(rows.map((row) => [row.condition, row.price.toNumber()]).sort()).toEqual([
+        ['MINT', 60],
+        ['NM', 45],
+      ]);
+    });
+
+    it('stores a price aggregated over every condition and updates it on replay: no duplicate', async () => {
+      const aggregate = { ...printing, market: 'EU', marketplace: 'cardmarket', condition: null };
+      const first = await upsertPrice({ ...aggregate, price: 12 });
+      const second = await upsertPrice({ ...aggregate, price: 13.5 });
+
+      const rows = await pricesOfCard();
+      expect(second).toBe(first);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ condition: null, gradingCompany: null, grade: null });
+      expect(rows[0].price.toNumber()).toBe(13.5);
     });
 
     it.each<[string, Partial<PriceWrite>, RegExp]>([
@@ -236,7 +261,6 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
         { gradingCompany: 'PSA', grade: 10 },
         /card_prices_condition_or_grade/,
       ],
-      ['neither a condition nor a grade', { condition: null }, /card_prices_condition_or_grade/],
       [
         'a company without a grade',
         { condition: null, gradingCompany: 'PSA' },
@@ -268,7 +292,7 @@ describe('price tables, written in raw SQL as the TCG workers do', () => {
       ['a third currency', { currency: 'GBP' }, /card_prices_market_currency/],
       ['an unknown market', { market: 'JP', currency: 'EUR' }, /PriceMarket/],
       ['a price of zero', { price: 0 }, /card_prices_price_positive/],
-      ['MINT, which is written NM', { condition: 'MINT' }, /CardCondition/],
+      ['a condition PokeTrace does not have', { condition: 'GOOD' }, /PriceCondition/],
       ['a language out of scope', { language: 'de' }, /CardLanguage/],
     ])('refuses %s', async (_, invalid, reason) => {
       await expect(upsertPrice({ ...printing, ...invalid })).rejects.toThrow(reason);
