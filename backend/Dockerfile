@@ -45,6 +45,15 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 FROM build AS tools
 
+# bookworm-slim ships without openssl: Prisma cannot detect the libssl version and warns on every run.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+# With openssl present Prisma targets debian-openssl-3.0.x, whose engine is not in node_modules yet.
+# Fetch it now (as root) so the non-root user never needs to download or write anything at run time.
+RUN npx prisma --version
+
 # Files are root-owned and world-readable; the tools only read them, so no chown of node_modules is needed.
 USER node
 
