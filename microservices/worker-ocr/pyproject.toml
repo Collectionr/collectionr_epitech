@@ -11,6 +11,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The real model (OCR_MODEL=qwen). Not installed by the CI nor needed by the tests:
+# the worker imports these only when it loads the model. Versions that were run are
+# pinned in requirements-qwen.txt.
+qwen = [
+    "torch>=2.6",
+    "torchvision>=0.21",
+    "transformers>=4.49",
+    "accelerate>=1.0",
+    "bitsandbytes>=0.43",
+    "pillow>=11.0",
+]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=6.0",
@@ -41,6 +52,13 @@ strict = true
 files = ["app", "scripts", "tests"]
 plugins = ["pydantic.mypy"]
 
+# The libraries of the real model are absent from the CI: they are untyped for
+# mypy everywhere, installed or not, so that it answers the same on every machine.
+[[tool.mypy.overrides]]
+module = ["torch", "torch.*", "transformers", "transformers.*", "PIL", "PIL.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 warn_required_dynamic_aliases = true
@@ -51,6 +69,7 @@ pythonpath = ["."]
 addopts = "-ra --strict-markers"
 markers = [
     "integration: needs a real Redis (WORKER_OCR_TEST_REDIS_URL), excluded by default",
+    "model: needs the real model, a GPU and the reference pictures (WORKER_OCR_REFERENCE_CARDS), skipped otherwise",
 ]
 
 [tool.coverage.run]
