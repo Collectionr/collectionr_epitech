@@ -21,7 +21,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const classes =
-  'text-display text-h1 text-data text-button-label bg-ecrin bg-lisere p-space-16 transition-opacity duration-snap focus-indicator font-bold font-sans font-mono font-sans-extrabold font-mono-semibold h-control h-control-compact p-control border-alerte/lisere-active h-badge min-w-badge max-w-form max-w-topbar-search w-sidebar animate-fade-in animate-spin animate-pulse';
+  'text-display text-h1 text-data text-button-label bg-ecrin bg-lisere p-space-16 transition-opacity duration-snap focus-indicator font-bold font-sans font-mono font-sans-extrabold font-mono-semibold h-control h-control-compact p-control border-alerte/lisere-active h-badge min-w-badge max-w-form max-w-topbar-search max-w-modal-sm max-w-modal-md backdrop:bg-ecrin/scrim w-sidebar animate-fade-in animate-spin animate-pulse';
 
 async function compile(platform: 'web' | 'mobile') {
   const config = require(
@@ -93,6 +93,19 @@ describe('raccordement du design system', () => {
       });
     });
     expect(alerteActive).toContain(`/ ${opacity['lisere-active']}`);
+    // Largeurs du Modal et fond assombri : Écrin à l'opacité scrim, sur le pseudo-élément ::backdrop.
+    expect(css).toContain(`max-width: ${sizing['modal-sm']}px`);
+    expect(css).toContain(`max-width: ${sizing['modal-md']}px`);
+    let scrim = '';
+    root.walkRules(/::backdrop$/, (rule) => {
+      rule.walkDecls('background-color', (declaration) => {
+        scrim = declaration.value;
+      });
+    });
+    const ecrinRgb = [1, 3, 5].map((offset) =>
+      Number.parseInt(colors.ecrin.slice(offset, offset + 2), 16),
+    );
+    expect(scrim).toBe(`rgb(${ecrinRgb.join(' ')} / ${opacity.scrim})`);
     let overrideIndex = -1;
     let bodyIndex = -1;
     let index = 0;

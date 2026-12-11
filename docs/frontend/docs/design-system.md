@@ -1,5 +1,5 @@
 > **Maintenu par :** François Dubois (PO / Frontend Lead)
-> **Dernière mise à jour :** 2026-11-19
+> **Dernière mise à jour :** 2026-12-11
 > **Audience :** Toute l’équipe, en particulier les nouveaux contributeurs
 
 # Design system — Collectionr, thème Écrin
@@ -77,7 +77,9 @@ Data-Mono sert aux prix, grades, quantités, identifiants et timestamps. Le web 
 - Sidebar utilise `sizing.sidebar` (220 px), exposé par la classe `w-sidebar`.
 - Topbar centre SearchBar jusqu’à `sizing['topbar-search']` (548 px). Sous le seuil `desktop`, la recherche passe sur une seconde ligne.
 - Colonne formulaire : `sizing.form` = 480 px (`max-w-form`), largeur maximale de la colonne formulaire d'AuthLayout. Valeur provisoire (décision PO du 21/11), à confirmer dans Figma. Le preset génère aussi les largeurs maximales depuis `sizing`.
+- Modal : `sizing['modal-sm']` = 400 px et `sizing['modal-md']` = 560 px (`max-w-modal-sm`, `max-w-modal-md`), largeurs maximales des deux tailles du Modal (COLLR-703, valeurs validées par le PO). Sous ces largeurs, le Modal suit la fenêtre.
 - Disabled : `opacity.disabled` = 0,4.
+- Fond assombri d'une modale : `opacity.scrim` = 0,7, appliqué à Écrin (`backdrop:bg-ecrin/scrim` sur le `::backdrop` du `<dialog>`). Valeur validée par le PO (COLLR-703).
 - Seuil desktop : `breakpoints.desktop` = 1280 px. Les variantes display/h1 basculent automatiquement à ce seuil.
 
 ## Mouvement et focus
