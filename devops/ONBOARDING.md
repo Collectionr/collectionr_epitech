@@ -112,6 +112,20 @@ ruff check . && ruff format --check . && mypy && pytest --cov
 > Toutes les commandes vérifiées par la CI, domaine par domaine : tableau « Lancer la CI en local avant la PR » de [`docs/CONTRIBUTING.md`](../docs/CONTRIBUTING.md).
 > Détails de l'installation : [`microservices/tcg/README.md`](../microservices/tcg/README.md).
 
+### 1.4 Activer les hooks Git (tout le monde)
+
+Les hooks vérifient le nom de ta branche et tes messages de commit **avant** le push. Ils ne sont **pas actifs après un simple clone** :
+il faut installer les dépendances **à la racine** du repo (pas dans `backend/` ni `frontend/`).
+
+```bash
+cd ~/collectionr
+npm ci
+git config core.hooksPath
+```
+✅ La dernière commande affiche `.husky/_`. Si elle n'affiche **rien**, les hooks sont inactifs, sans aucun message d'erreur : relance `npm ci` à la racine.
+
+> Ce que chaque hook vérifie : section « Hooks Git » de [`docs/CONTRIBUTING.md`](../docs/CONTRIBUTING.md#hooks-git-husky).
+
 ---
 
 ## 2. Installer K3s (une seule fois)
@@ -516,6 +530,7 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `no context exists with the name: "k3d-…"` | L'ancien script d'installation (avant décembre 2026) a remplacé ton kubeconfig | `k3d kubeconfig merge --all --kubeconfig-merge-default` | §2 |
 | `ErrImagePull` / `ImagePullBackOff` | Image absente du cluster | Tag `:dev` (pas `:latest`) + import | §3.2 |
 | `Successfully tagged` ou `naming to` à la fin du build | Deux versions de Docker, même résultat | Rien à faire, c'est OK | — |
+| Un commit mal formé est accepté, ou `git config core.hooksPath` n'affiche rien | Hooks pas installés | `npm ci` à la racine du repo | §1.4 |
 | `permission denied while trying to connect to the Docker daemon socket` | Ton utilisateur n'est pas dans le groupe `docker` | `sudo usermod -aG docker $USER`, puis rouvre le terminal | §1.2 |
 | `404` JSON `Cannot POST /api/v1/...` alors que `/health` répond | Image Backend plus ancienne que la route | Reconstruire + réimporter l'image, puis `kubectl rollout restart deployment/backend --namespace development` | §3.2 |
 | `Cannot find module 'pino-pretty'` | `NODE_ENV` n'est pas `production` dans le conteneur | Vérifie `NODE_ENV=production` dans le manifest | DevOps |
