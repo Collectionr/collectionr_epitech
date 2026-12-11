@@ -22,21 +22,22 @@ Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installati
 6. [Purge RGPD quotidienne des comptes](#purge-rgpd-quotidienne-des-comptes-purge-comptes)
 7. [Frontend](#frontend)
 8. [Microservice TCG](#microservice-tcg-tcg)
-9. [Volume partagé OCR](#volume-partagé-ocr-shared-volume-ocr)
+9. [Redis OCR et Redis TCG (files d'attente)](#redis-ocr-et-redis-tcg-files-dattente)
+10. [Volume partagé OCR](#volume-partagé-ocr-shared-volume-ocr)
 
 **Sécurité**
 
-10. [Sécurité des Pods](#sécurité-des-pods)
-11. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
+11. [Sécurité des Pods](#sécurité-des-pods)
+12. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
 
 **CI/CD**
 
-12. [CI / CD](#ci--cd) (workflows, Gitleaks et Fail-Fast)
+13. [CI / CD](#ci--cd) (workflows, Gitleaks et Fail-Fast)
 
 **Outils et conventions**
 
-13. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
-14. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
+14. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
+15. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
 
 ---
 
@@ -290,6 +291,28 @@ kubectl port-forward -n development svc/tcg 8000:8000
 curl -i http://localhost:8000/health
 ```
 ✅ `HTTP/1.1 200 OK` et `"status":"ok"`. Documentation de l'API : `http://localhost:8000/docs` dans le navigateur.
+
+---
+
+## Redis OCR et Redis TCG (files d'attente)
+
+Deux Redis séparés servent de **files d'attente** : Redis OCR entre le Backend et le Worker OCR (contrat :
+`docs/AI/workflow/contrat-backend-worker-ocr.md`), Redis TCG pour les futurs Workers TCG
+(`devops/k3s/redis-ocr.yaml`, `devops/k3s/redis-tcg.yaml`). Pas de stockage métier : la source de vérité reste PostgreSQL.
+
+- Protégés par mot de passe (Secrets `redis-ocr-credentials`, `redis-tcg-credentials`), persistants (`--appendonly yes`,
+  volume dédié), internes au cluster (aucun Ingress). En mode code : `dev.sh` (Redis OCR sur `localhost:6379`,
+  Redis TCG sur `localhost:6380`).
+- **File pleine = écritures refusées, rien n'est perdu** : `--maxmemory 200mb` (sous la limite Kubernetes de 256 Mi)
+  et `--maxmemory-policy noeviction`. Une fois plein, Redis répond
+  `OOM command not allowed when used memory > 'maxmemory'` au lieu d'effacer des jobs ou d'être arrêté par Kubernetes.
+  Le Backend doit traduire cette erreur en `503` (service saturé).
+
+Vérifier les réglages :
+```bash
+kubectl exec -n development redis-ocr-0 -- redis-cli CONFIG GET maxmemory-policy
+```
+✅ `noeviction`
 
 ---
 
