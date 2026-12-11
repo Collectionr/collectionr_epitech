@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// pre-push hook: lints and tests backend/ only when the push changes it.
+// pre-push hook: lints and tests backend/ only when the pushed branch changes it.
 // Git passes the remote name as first argument and one line per pushed ref on stdin:
 // "<local ref> <local sha> <remote ref> <remote sha>".
 const { execFileSync, execSync } = require('child_process');
@@ -17,13 +17,15 @@ const git = (...args) =>
     .toString()
     .trim();
 
+const backendDiffers = (from, to) => git('diff', '--name-only', from, to, '--', ':/backend') !== '';
+
 function changesBackend(remote, localSha, remoteSha) {
   try {
-    // New remote branch: compare with the point where it left dev.
-    const base = NULL_SHA.test(remoteSha)
-      ? git('merge-base', `refs/remotes/${remote}/${BASE_BRANCH}`, localSha)
-      : remoteSha;
-    return git('diff', '--name-only', base, localSha, '--', ':/backend') !== '';
+    // The branch's own changes: what it got from dev by merge or rebase does not count.
+    const fork = git('merge-base', `refs/remotes/${remote}/${BASE_BRANCH}`, localSha);
+    if (!backendDiffers(fork, localSha)) return false;
+    // Branch already on the remote: this push must also change backend/ there.
+    return NULL_SHA.test(remoteSha) || backendDiffers(remoteSha, localSha);
   } catch {
     // Unknown base (never fetched, no remote dev...): run the checks rather than skip them.
     return true;

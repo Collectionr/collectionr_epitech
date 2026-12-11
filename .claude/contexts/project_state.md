@@ -78,7 +78,7 @@ Racine du monorepo (pas dans `backend/`) : `package.json` + `package-lock.json` 
 
 - **`pre-commit`** : vérifie le nom de la branche courante (`scripts/verify-branch-name.js`, format `COLLR-xxx/type/description`, `main`/`dev` exemptées) puis lance `lint-staged` (`backend/.lintstagedrc.json`, ESLint `--fix` + Prettier sur les `.ts` staged de `backend/`, via `--cwd backend`).
 - **`commit-msg`** : `scripts/verify-commit-msg.js` valide le format `type: description` ou `type(dossier): description` (types conventional commits). La clé Jira en suffixe n'est **plus obligatoire** (décision explicite en session, cf. `git log` sur `scripts/verify-commit-msg.js`) — CLAUDE.md à surveiller si ce point est recontesté.
-- **`pre-push`** : `scripts/pre-push-backend.js` lance `npm run lint && npm run test:cov` dans `backend/` seulement si le push modifie `backend/` (COLLR-920). Branche nouvelle : comparée à son point de départ sur `<remote>/dev` ; base introuvable → les vérifications tournent.
+- **`pre-push`** : `scripts/pre-push-backend.js` lance `npm run lint && npm run test:cov` dans `backend/` seulement si la branche modifie `backend/` par rapport à son point de départ sur `<remote>/dev` **et**, si elle est déjà poussée, que le push y change `backend/` (COLLR-920). Merger ou rebaser `dev` sur une branche sans changement backend ne déclenche rien ; base introuvable → les vérifications tournent.
 - **`scripts/constants.js`** : centralise `COMMIT_TYPES` et `EXEMPT_BRANCHES`, partagés par les deux scripts de validation.
 
 ## Pièges connus
