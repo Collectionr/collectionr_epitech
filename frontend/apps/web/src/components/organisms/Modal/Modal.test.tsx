@@ -468,6 +468,20 @@ describe('Modal : fermetures', () => {
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
+  it('fermé par le navigateur, parent qui ne ferme pas : reste ouvert et la page reste bloquée', () => {
+    const onClose = vi.fn();
+    render(<Modal open onClose={onClose} title={TITLE} />);
+
+    act(() => {
+      getDialog().removeAttribute('open');
+      getDialog().dispatchEvent(new Event('close'));
+    });
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(getDialog().open).toBe(true);
+    expect(root.style.overflow).toBe('hidden');
+  });
+
   it('fermé par le navigateur sans cancel annulable : demande la fermeture au parent', () => {
     render(<ControlledModal />);
     const trigger = openFromTrigger();
@@ -478,6 +492,7 @@ describe('Modal : fermetures', () => {
     });
 
     expect(getDialog().open).toBe(false);
+    expect(root.style.overflow).toBe('');
     expect(document.activeElement).toBe(trigger);
   });
 

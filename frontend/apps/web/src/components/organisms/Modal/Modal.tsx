@@ -234,20 +234,18 @@ export function Modal(props: ModalProps) {
 
   /**
    * Fermeture par le navigateur sans `cancel` annulable : Chrome ferme le dialog au second Échap
-   * sans interaction entre les deux. Le Modal se resynchronise : il demande la fermeture, ou se
-   * rouvre quand elle est bloquée.
+   * sans interaction entre les deux. Le dialog reflète toujours `open` : il se rouvre, puis demande
+   * la fermeture au parent si elle est permise. Le parent ferme alors normalement (animation,
+   * défilement, focus) en passant `open` à false.
    */
   function handleNativeClose() {
     const dialog = dialogRef.current;
     if (!open || dialog === null || dialog.open) {
       return;
     }
-    if (dismissible) {
-      onClose();
-    } else {
-      dialog.showModal();
-      focusInitialElement();
-    }
+    dialog.showModal();
+    focusInitialElement();
+    requestClose();
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDialogElement>) {
