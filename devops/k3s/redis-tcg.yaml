@@ -80,6 +80,13 @@ spec:
             - "$(REDIS_PASSWORD)"
             - "--appendonly"
             - "yes"
+            # File d'attente : plafond mémoire sous la limite Kubernetes (256 Mi), avec de la marge pour la
+            # réécriture de l'AOF. Une fois plein, Redis REFUSE les nouvelles écritures (erreur OOM) au lieu
+            # d'effacer des jobs (noeviction) ou d'être arrêté brutalement par Kubernetes (OOMKilled).
+            - "--maxmemory"
+            - "200mb"
+            - "--maxmemory-policy"
+            - "noeviction"
           env:
             - name: REDIS_PASSWORD
               valueFrom:
