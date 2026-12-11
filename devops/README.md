@@ -8,21 +8,35 @@ Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installati
 
 ## Sommaire
 
+**Démarrer**
+
 1. [Démarrage rapide](#démarrage-rapide)
 2. [Secrets à créer avant de déployer](#secrets-à-créer-avant-de-déployer)
-3. [Backend](#backend-backend)
-4. [Lancer les services](#lancer-les-services-deploysh)
+3. [Lancer les services](#lancer-les-services-deploysh)
    - [Mode code (devs Front + Back)](#mode-code-devs-front--back)
+
+**Les services**
+
+4. [Backend](#backend-backend)
 5. [Migrations Prisma](#migrations-prisma)
-6. [Frontend](#frontend)
-7. [Microservice TCG](#microservice-tcg-tcg)
-8. [Volume partagé OCR](#volume-partagé-ocr-shared-volume-ocr)
-9. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
-10. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
-11. [Sécurité CI/CD — Gitleaks et Fail-Fast](#sécurité-cicd--gitleaks-et-fail-fast)
-12. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
-13. [CI / CD](#ci--cd)
-14. [Sécurité des Pods](#sécurité-des-pods)
+6. [Purge RGPD quotidienne des comptes](#purge-rgpd-quotidienne-des-comptes-purge-comptes)
+7. [Frontend](#frontend)
+8. [Microservice TCG](#microservice-tcg-tcg)
+9. [Volume partagé OCR](#volume-partagé-ocr-shared-volume-ocr)
+
+**Sécurité**
+
+10. [Sécurité des Pods](#sécurité-des-pods)
+11. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
+
+**CI/CD**
+
+12. [CI / CD](#ci--cd) (workflows, Gitleaks et Fail-Fast)
+
+**Outils et conventions**
+
+13. [Debug : suivre les logs avec Stern](#debug--suivre-les-logs-avec-stern)
+14. [Convention de labels Kubernetes](#convention-de-labels-kubernetes)
 
 ---
 
@@ -90,61 +104,7 @@ kubectl get secret redis-tcg-credentials --namespace development -o jsonpath='{.
 > ⚠️ Toujours utiliser `-hex` (et non `-base64`) : les caractères `/`, `+`, `=` cassent les URL de connexion.
 
 ---
-## Backend (`backend`)
 
-Image construite en local (pas de registre pour l'instant), depuis la racine du repo :
-
-```bash
-docker build -t collectionr-backend:dev backend/
-docker save collectionr-backend:dev | sudo k3s ctr images import -
-kubectl apply -f devops/k3s/backend.yaml
-```
-
-> ⚠️ macOS (Rancher Desktop / OrbStack) : la commande d'import (`k3s ctr images import`) ne fonctionne pas. Les images Docker sont souvent visibles directement par Kubernetes.
-<!-- TODO : vérifier la procédure exacte sur le poste Mac de l'équipe. -->
-
-- Prérequis : les Secrets `postgresql-credentials`, `redis-ocr-credentials` et `backend-credentials` (voir "Secrets").
-- Test : `curl -H "Host: api.collectionr.localhost" http://localhost/health`
-- ⚠️ `NODE_ENV=production` dans le conteneur : sinon le Backend cherche `pino-pretty` (dépendance de dev absente de l'image) et plante. Le niveau de logs reste réglé par `LOG_LEVEL`.
-- Tag `:dev` (pas `:latest`), pour que K3s utilise l'image locale au lieu de la chercher sur Internet.
-- **Réglages non secrets** (niveau de logs, CORS, limites…) : ConfigMap `backend-config`, dans `devops/k3s/backend-config.yaml`.
-  Pour en changer un : modifier le fichier, `kubectl apply -f devops/k3s/backend-config.yaml`, puis
-  `kubectl rollout restart deployment/backend --namespace development` (un Pod ne relit pas son ConfigMap tout seul).
-  `deploy.sh` l'applique automatiquement. Les mots de passe restent dans les Secrets.
-- Le Pod tourne en utilisateur non-root (`runAsUser: 1000`) avec `fsGroup: 1000`, pour garder le droit d'écrire dans le volume partagé OCR sur tout type de stockage.
-
-### Purge RGPD quotidienne des comptes (`purge-comptes`)
-
-Un **CronJob** anonymise chaque jour, à **02:30 UTC**, les comptes dont la date de purge est passée (suppression demandée
-il y a 30 jours, RGPD Art. 17 · S04 §7). Il lance la commande du Backend `npm run purge:accounts`, avec **la même image et
-la même configuration que l'API** (`devops/k3s/purge-comptes.yaml`). `deploy.sh` l'applique dans les deux profils.
-
-- Prérequis : une image Backend qui contient la commande (construite **après le 27/11/2026**), et les migrations à jour (voir
-  « Migrations Prisma »).
-- Si tu modifies l'environnement de `backend.yaml` (nouvelle variable, nouveau Secret), **reporte-le dans `purge-comptes.yaml`**.
-- Poste éteint à 02:30 : la purge part au prochain démarrage de K3s (jusqu'à 23 h plus tard).
-
-Lancer la purge à la main :
-```bash
-kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
-```
-✅ `job.batch/purge-comptes-manuel created`
-
-Lire le résultat :
-```bash
-kubectl get jobs --namespace development --selector app.kubernetes.io/name=purge-comptes
-stern --namespace development purge-comptes --since 1h --no-follow
-```
-✅ Le Job affiche `Complete`, et les logs contiennent `Account purge finished: anonymized=… failed=0`.
-❌ `Failed` : au moins un compte n'a pas pu être anonymisé, ou la purge n'a pas pu démarrer (base injoignable…). Le compte
-reste à purger et sera repris au passage suivant. Lire les logs pour la cause.
-
-Avant de relancer à la main, supprimer le Job précédent (le nom doit être libre) :
-```bash
-kubectl delete job purge-comptes-manuel --namespace development
-```
-
----
 ## Lancer les services (`deploy.sh`)
 
 Depuis n'importe quel dossier du repo, après avoir créé les Secrets et importé les images :
@@ -184,6 +144,32 @@ PostgreSQL et les deux Redis restent dans le cluster, joignables par 3 tunnels
 Détails pas à pas : [ONBOARDING.md — Mode code](./ONBOARDING.md#6-mode-code-devs-front--back).
 
 ---
+
+## Backend (`backend`)
+
+Image construite en local (pas de registre pour l'instant), depuis la racine du repo :
+
+```bash
+docker build -t collectionr-backend:dev backend/
+docker save collectionr-backend:dev | sudo k3s ctr images import -
+kubectl apply -f devops/k3s/backend.yaml
+```
+
+> ⚠️ macOS (Rancher Desktop / OrbStack) : la commande d'import (`k3s ctr images import`) ne fonctionne pas. Les images Docker sont souvent visibles directement par Kubernetes.
+<!-- TODO : vérifier la procédure exacte sur le poste Mac de l'équipe. -->
+
+- Prérequis : les Secrets `postgresql-credentials`, `redis-ocr-credentials` et `backend-credentials` (voir "Secrets").
+- Test : `curl -H "Host: api.collectionr.localhost" http://localhost/health`
+- ⚠️ `NODE_ENV=production` dans le conteneur : sinon le Backend cherche `pino-pretty` (dépendance de dev absente de l'image) et plante. Le niveau de logs reste réglé par `LOG_LEVEL`.
+- Tag `:dev` (pas `:latest`), pour que K3s utilise l'image locale au lieu de la chercher sur Internet.
+- **Réglages non secrets** (niveau de logs, CORS, limites…) : ConfigMap `backend-config`, dans `devops/k3s/backend-config.yaml`.
+  Pour en changer un : modifier le fichier, `kubectl apply -f devops/k3s/backend-config.yaml`, puis
+  `kubectl rollout restart deployment/backend --namespace development` (un Pod ne relit pas son ConfigMap tout seul).
+  `deploy.sh` l'applique automatiquement. Les mots de passe restent dans les Secrets.
+- Le Pod tourne en utilisateur non-root (`runAsUser: 1000`) avec `fsGroup: 1000`, pour garder le droit d'écrire dans le volume partagé OCR sur tout type de stockage.
+
+---
+
 ## Migrations Prisma
 
 L'image Backend ne contient pas l'outil Prisma. Sur un **poste neuf** (base vide), on applique les migrations depuis le poste, via un tunnel.
@@ -215,19 +201,52 @@ Vérifier : `kubectl exec -n development postgresql-0 -- psql -U collectionr -d 
 
 ---
 
+## Purge RGPD quotidienne des comptes (`purge-comptes`)
+
+Un **CronJob** anonymise chaque jour, à **02:30 UTC**, les comptes dont la date de purge est passée (suppression demandée
+il y a 30 jours, RGPD Art. 17 · S04 §7). Il lance la commande du Backend `npm run purge:accounts`, avec **la même image et
+la même configuration que l'API** (`devops/k3s/purge-comptes.yaml`). `deploy.sh` l'applique dans les deux profils.
+
+- Prérequis : une image Backend qui contient la commande (construite **après le 27/11/2026**), et les migrations à jour (voir
+  « Migrations Prisma »).
+- Si tu modifies l'environnement de `backend.yaml` (nouvelle variable, nouveau Secret), **reporte-le dans `purge-comptes.yaml`**.
+- Poste éteint à 02:30 : la purge part au prochain démarrage de K3s (jusqu'à 23 h plus tard).
+
+Lancer la purge à la main :
+```bash
+kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
+```
+✅ `job.batch/purge-comptes-manuel created`
+
+Lire le résultat :
+```bash
+kubectl get jobs --namespace development --selector app.kubernetes.io/name=purge-comptes
+stern --namespace development purge-comptes --since 1h --no-follow
+```
+✅ Le Job affiche `Complete`, et les logs contiennent `Account purge finished: anonymized=… failed=0`.
+❌ `Failed` : au moins un compte n'a pas pu être anonymisé, ou la purge n'a pas pu démarrer (base injoignable…). Le compte
+reste à purger et sera repris au passage suivant. Lire les logs pour la cause.
+
+Avant de relancer à la main, supprimer le Job précédent (le nom doit être libre) :
+```bash
+kubectl delete job purge-comptes-manuel --namespace development
+```
+
+---
+
 ## Frontend
 
 Image construite en local, depuis la racine du repo (le contexte est `frontend/`, car le Dockerfile utilise `packages/shared`) :
- 
+
 ```bash
 docker build -f frontend/apps/web/Dockerfile -t collectionr-frontend:dev frontend/
 docker save collectionr-frontend:dev | sudo k3s ctr images import -
 ./devops/scripts/deploy.sh          # le profil complet inclut le Frontend
 ```
- 
+
 > ⚠️ macOS (Rancher Desktop / OrbStack) : la commande d'import (`k3s ctr images import`) ne fonctionne pas. Les images Docker sont souvent visibles directement par Kubernetes.
 <!-- TODO : vérifier la procédure exacte sur le poste Mac de l'équipe. -->
- 
+
 - Site : `http://collectionr.localhost` — l'API est appelée sur la même adresse (`/api/v1/...`, variable de build `VITE_API_BASE_URL`), l'Ingress envoie `/api` vers le Backend.
 - Seule l'appli **web** est déployée : l'appli mobile (`apps/mobile`) tourne sur téléphone/émulateur.
 - Port `8080`, utilisateur non-root (`nginx-unprivileged`, uid `101`).
@@ -316,110 +335,72 @@ kubectl delete -f devops/k3s/tests/test-shared-volume-ocr.yaml
 
 ---
 
-## Convention de labels Kubernetes
+## Sécurité des Pods
 
-Toutes les ressources Kubernetes du projet appliquent la convention standard 
-`app.kubernetes.io/*`, dès le premier manifest (namespace `development`) :
+Le namespace `development` applique la baseline sécurité S01 (COLLR-536) et un compte de service par application
+(COLLR-538). Deux protections sont automatiques :
 
-| Label | Valeur | Usage |
-|---|---|---|
-| `app.kubernetes.io/name` | Nom du composant : `backend`, `postgresql`, `redis-ocr`… (`collectionr` pour le namespace) | Identifie un composant précis (Stern, NetworkPolicies) |
-| `app.kubernetes.io/part-of` | `collectionr` | Regroupement logique |
-| `app.kubernetes.io/managed-by` | `kubectl` | Outil de déploiement utilisé |
-| `app.kubernetes.io/component` | *(variable selon la ressource)* | Type de ressource — ex: `database` pour PostgreSQL, `backend` pour l'API. Non appliqué au namespace lui-même. |
+- **Le règlement Pod Security** (étiquettes de `namespace.yaml`) : `enforce: baseline` fait **refuser** par Kubernetes
+  tout Pod privilégié, avec accès au PC hôte (`hostPath`, `hostNetwork`) ou avec des droits Linux ajoutés.
+  `warn: restricted` **avertit** de ce qui pourrait encore être durci, sans rien bloquer.
+- **Le compte `default` verrouillé** par `deploy.sh` (juste après la création du namespace) : un Pod qui ne déclare pas
+  son propre compte ne reçoit aucun jeton, donc aucun accès à l'API Kubernetes.
 
-Cette convention permet aux NetworkPolicies, ServiceAccounts et Stern de sélectionner 
-les bons Pods sans ambiguïté.
+### Le warning PostgreSQL au déploiement : normal
 
-Exemple :
+`deploy.sh` affiche à chaque fois :
+```
+Warning: would violate PodSecurity "restricted:latest": unrestricted capabilities (container "postgresql" ...), runAsNonRoot != true ...
+statefulset.apps/postgresql configured
+```
+**C'est attendu, rien à faire.** L'image officielle de PostgreSQL démarre en root pour préparer son dossier de données :
+c'est l'écart justifié de la baseline (à réévaluer en Staging). `configured` confirme que le déploiement est accepté.
+
+⚠️ Si un **autre** service apparaît dans ce warning, son manifest n'est pas durci : appliquer le modèle ci-dessous.
+
+### Ajouter un nouveau service : le modèle à copier
+
+Tout nouveau manifest (Worker OCR, Workers TCG…) reprend ces réglages, comme Backend, TCG ou Redis :
+
 ```yaml
+apiVersion: v1
+kind: ServiceAccount
 metadata:
-  labels:
-    app.kubernetes.io/name: backend
-    app.kubernetes.io/part-of: collectionr
-    app.kubernetes.io/component: api
-    app.kubernetes.io/managed-by: kubectl
+  name: mon-service                  # un compte par service, au même nom
+  namespace: development
+automountServiceAccountToken: false  # aucun accès à l'API Kubernetes
+---
+# … dans le Deployment / StatefulSet, sous spec.template.spec :
+      serviceAccountName: mon-service
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000                # l'utilisateur prévu par l'image (voir son Dockerfile)
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mon-service
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
 ```
 
----
+Aucun Role ni RoleBinding : un service qui n'appelle pas l'API Kubernetes n'a besoin d'aucun droit.
 
-## Debug : suivre les logs avec Stern
+### Vérifier
 
-Stern affiche en direct les logs de **plusieurs Pods à la fois**, et **suit automatiquement les Pods recréés**
-(redémarrage, nouvelle image), ce que `kubectl logs` ne fait pas. C'est l'outil léger retenu pour le poste local :
-pas de Prometheus/Grafana/Loki en développement (`docs/devops/D04-observabilité-slo.md`).
-
-### Installer
-
-**Linux / Windows (WSL2)** : version écrite en toutes lettres (une variable vide donnerait un `404` au téléchargement) :
+Quels Pods n'atteignent pas encore le niveau le plus strict (rien n'est modifié, `--dry-run`) :
 ```bash
-cd /tmp
-curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/stern_1.35.0_linux_amd64.tar.gz
-curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/checksums.txt
-grep stern_1.35.0_linux_amd64.tar.gz checksums.txt | sha256sum -c -
-tar -xzf stern_1.35.0_linux_amd64.tar.gz stern
-sudo install -m 755 stern /usr/local/bin/stern
-rm stern stern_1.35.0_linux_amd64.tar.gz checksums.txt
-cd ~/collectionr
-stern --version
+kubectl label namespace development pod-security.kubernetes.io/enforce=restricted --overwrite --dry-run=server
 ```
-✅ `stern_1.35.0_linux_amd64.tar.gz: OK` (empreinte vérifiée), puis `version: 1.35.0`.
-Processeur ARM (`uname -m` affiche `aarch64`) : remplace `amd64` par `arm64` dans les 3 noms de fichier.
+✅ Seul `postgresql-0` apparaît.
 
-**macOS** : `brew install stern`.
-
-### Commandes types
-
-> ⚠️ **Stern occupe son terminal** jusqu'à `Ctrl+C` : tape tes autres commandes (`curl`, `kubectl`…) dans un **2e terminal**.
-> Vérifie d'abord le cluster : `kubectl config current-context` → Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
-
-| Je veux… | Commande |
-|---|---|
-| Suivre le Backend en direct | `stern --namespace development backend` |
-| Suivre tous les Pods du projet | `stern --namespace development --selector app.kubernetes.io/part-of=collectionr` |
-| Revoir les 10 dernières minutes, sans suivre | `stern --namespace development backend --since 10m --no-follow` |
-| Cibler un composant par son label | `stern --namespace development --selector app.kubernetes.io/name=postgresql` |
-
-`backend` est une **recherche dans le nom des Pods** : inutile de taper le nom complet (`backend-xxxxx`), et la complétion Tab n'est pas fiable ici.
-
-Démonstration : dans le terminal 1, `stern --namespace development backend` ; dans le terminal 2,
-`kubectl rollout restart deployment/backend --namespace development`. Le terminal 1 affiche `+ backend-<nouveau-nom>`, puis les logs de démarrage du nouveau Pod.
-
-### Lire la sortie
-
-| Ligne | Signification |
-|---|---|
-| `+ postgresql-0 › postgresql` | Stern **commence** à suivre ce Pod (puis son conteneur) |
-| `postgresql-0 postgresql <message>` | Une ligne de log : Pod, conteneur, puis message (une couleur par Pod) |
-| `- postgresql-0 › postgresql` | Stern **arrête** de suivre ce Pod (Pod supprimé, ou fin d'un `--no-follow`) |
-
-Les lignes de plusieurs Pods s'entremêlent : c'est normal, Stern les lit en parallèle. Chaque logiciel garde **son propre format** :
-Redis (`… * Ready to accept connections`), PostgreSQL (`… UTC [1] LOG: …`), nginx pour le Frontend (`… [notice] …`) ;
-seul le Backend écrit en **JSON** (`{"level":"info","service":"backend",…}`).
-
-> **Pour tester, utilise une route `/api/v1/...`** (ex. `curl -s -H "Host: api.collectionr.localhost" http://localhost/api/v1/nope`) :
-> chaque requête y produit une ligne JSON. `/health` n'est **volontairement pas journalisé** (il est hors de `/api/v1`) :
-> les sondes de K3s l'appellent toutes les quelques secondes et noieraient les logs.
-
----
-
-## Sécurité CI/CD — Gitleaks et Fail-Fast
-    
-Afin de garantir qu'aucun secret ne puisse être mergé dans le dépôt (GitHub public temporaire pour l'Alpha), la sécurité repose sur deux niveaux :
-1. **Workflow global `security-ci.yaml`** : exécuté sur **toutes les Pull Requests** sans restriction de chemin (couvre `devops/`, `docs/` et la racine).
-2. **Workflows applicatifs** (`backend-ci.yaml`, `frontend-ci.yaml`, `worker-ocr-ci.yaml`, `worker-tcg-ci.yaml`) : exécutent Gitleaks en premier job
-(`fetch-depth: 0`) et déclarent une dépendance `needs: [gitleaks]` sur les jobs suivants.
-
-### Principe Fail-Fast
-
-Tous les jobs de lint, build et tests déclarent formellement une dépendance :
-```yaml
-needs: [gitleaks]
+Un compte n'a aucun droit (exemple avec le Backend) :
+```bash
+kubectl auth can-i get secrets --namespace development --as=system:serviceaccount:development:backend
 ```
-En cas de détection d'un secret dans les commits de la Pull Request :
-1. Le job `gitleaks` échoue immédiatement (`exit code: 1`).
-2. GitHub Actions annule/ignore (`SKIPPED`) les jobs applicatifs dépendants.
-3. Aucune ressource de calcul n'est gaspillée (pas de lint, pas de build, pas de tests).
+✅ `no`
 
 ---
 
@@ -538,77 +519,115 @@ Les pipelines GitHub Actions sont définis dans `.github/workflows/` et se décl
 | `worker-ocr-ci.yaml` | Worker OCR CI Python | `microservices/worker-ocr/**` | `gitleaks`, `worker-ocr`, `notify-failure` |
 | `worker-tcg-ci.yaml` | Worker TCG CI Python | `microservices/tcg/**` | `gitleaks`, `worker-tcg`, `notify-failure` |
 | `security-ci.yaml` | Security CI - Gitleaks | Tous les fichiers | `gitleaks`, `notify-failure` |
+| `infra-ci.yaml` | Infra CI - K3s (k3d) | `devops/**` (sauf les `.md`) | `gitleaks`, `k3d-infra-test`, `notify-failure` |
+| `docker-multiarch-check.yaml` | Docker Multiarch Check | `microservices/tcg/**` (sauf `tests/`) | `tcg` (appelle `_docker-multiarch.yaml` : build amd64 + arm64, sans publication) |
 
 Fonctionnement commun :
 - **Fail-fast sécurité (`gitleaks`)** : scan de secrets exécuté en premier avant les jobs applicatifs.
 - **Alerting (`notify-failure`)** : notification automatique en cas d'échec d'un pipeline.
 - **Formatage YAML** : indentation de **2 espaces**, sans tabulations ni espaces en fin de ligne, avec un saut de ligne final.
 
----
+### Gitleaks et Fail-Fast
 
-## Sécurité des Pods
+Afin de garantir qu'aucun secret ne puisse être mergé dans le dépôt (GitHub public temporaire pour l'Alpha), la sécurité repose sur deux niveaux :
+1. **Workflow global `security-ci.yaml`** : exécuté sur **toutes les Pull Requests** sans restriction de chemin (couvre `devops/`, `docs/` et la racine).
+2. **Workflows applicatifs** (`backend-ci.yaml`, `frontend-ci.yaml`, `worker-ocr-ci.yaml`, `worker-tcg-ci.yaml`) : exécutent Gitleaks en premier job
+(`fetch-depth: 0`) et déclarent une dépendance `needs: [gitleaks]` sur les jobs suivants.
 
-Le namespace `development` applique la baseline sécurité S01 (COLLR-536) et un compte de service par application
-(COLLR-538). Deux protections sont automatiques :
+### Principe Fail-Fast
 
-- **Le règlement Pod Security** (étiquettes de `namespace.yaml`) : `enforce: baseline` fait **refuser** par Kubernetes
-  tout Pod privilégié, avec accès au PC hôte (`hostPath`, `hostNetwork`) ou avec des droits Linux ajoutés.
-  `warn: restricted` **avertit** de ce qui pourrait encore être durci, sans rien bloquer.
-- **Le compte `default` verrouillé** par `deploy.sh` (juste après la création du namespace) : un Pod qui ne déclare pas
-  son propre compte ne reçoit aucun jeton, donc aucun accès à l'API Kubernetes.
-
-### Le warning PostgreSQL au déploiement : normal
-
-`deploy.sh` affiche à chaque fois :
-```
-Warning: would violate PodSecurity "restricted:latest": unrestricted capabilities (container "postgresql" ...), runAsNonRoot != true ...
-statefulset.apps/postgresql configured
-```
-**C'est attendu, rien à faire.** L'image officielle de PostgreSQL démarre en root pour préparer son dossier de données :
-c'est l'écart justifié de la baseline (à réévaluer en Staging). `configured` confirme que le déploiement est accepté.
-
-⚠️ Si un **autre** service apparaît dans ce warning, son manifest n'est pas durci : appliquer le modèle ci-dessous.
-
-### Ajouter un nouveau service : le modèle à copier
-
-Tout nouveau manifest (Worker OCR, Workers TCG…) reprend ces réglages, comme Backend, TCG ou Redis :
-
+Tous les jobs de lint, build et tests déclarent formellement une dépendance :
 ```yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: mon-service                  # un compte par service, au même nom
-  namespace: development
-automountServiceAccountToken: false  # aucun accès à l'API Kubernetes
+needs: [gitleaks]
+```
+En cas de détection d'un secret dans les commits de la Pull Request :
+1. Le job `gitleaks` échoue immédiatement (`exit code: 1`).
+2. GitHub Actions annule/ignore (`SKIPPED`) les jobs applicatifs dépendants.
+3. Aucune ressource de calcul n'est gaspillée (pas de lint, pas de build, pas de tests).
+
 ---
-# … dans le Deployment / StatefulSet, sous spec.template.spec :
-      serviceAccountName: mon-service
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000                # l'utilisateur prévu par l'image (voir son Dockerfile)
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: mon-service
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-```
 
-Aucun Role ni RoleBinding : un service qui n'appelle pas l'API Kubernetes n'a besoin d'aucun droit.
+## Debug : suivre les logs avec Stern
 
-### Vérifier
+Stern affiche en direct les logs de **plusieurs Pods à la fois**, et **suit automatiquement les Pods recréés**
+(redémarrage, nouvelle image), ce que `kubectl logs` ne fait pas. C'est l'outil léger retenu pour le poste local :
+pas de Prometheus/Grafana/Loki en développement (`docs/devops/D04-observabilité-slo.md`).
 
-Quels Pods n'atteignent pas encore le niveau le plus strict (rien n'est modifié, `--dry-run`) :
+### Installer
+
+**Linux / Windows (WSL2)** : version écrite en toutes lettres (une variable vide donnerait un `404` au téléchargement) :
 ```bash
-kubectl label namespace development pod-security.kubernetes.io/enforce=restricted --overwrite --dry-run=server
+cd /tmp
+curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/stern_1.35.0_linux_amd64.tar.gz
+curl -fsSLO https://github.com/stern/stern/releases/download/v1.35.0/checksums.txt
+grep stern_1.35.0_linux_amd64.tar.gz checksums.txt | sha256sum -c -
+tar -xzf stern_1.35.0_linux_amd64.tar.gz stern
+sudo install -m 755 stern /usr/local/bin/stern
+rm stern stern_1.35.0_linux_amd64.tar.gz checksums.txt
+cd ~/collectionr
+stern --version
 ```
-✅ Seul `postgresql-0` apparaît.
+✅ `stern_1.35.0_linux_amd64.tar.gz: OK` (empreinte vérifiée), puis `version: 1.35.0`.
+Processeur ARM (`uname -m` affiche `aarch64`) : remplace `amd64` par `arm64` dans les 3 noms de fichier.
 
-Un compte n'a aucun droit (exemple avec le Backend) :
-```bash
-kubectl auth can-i get secrets --namespace development --as=system:serviceaccount:development:backend
+**macOS** : `brew install stern`.
+
+### Commandes types
+
+> ⚠️ **Stern occupe son terminal** jusqu'à `Ctrl+C` : tape tes autres commandes (`curl`, `kubectl`…) dans un **2e terminal**.
+> Vérifie d'abord le cluster : `kubectl config current-context` → Linux / Windows (WSL2) : `collectionr` · macOS : `rancher-desktop`.
+
+| Je veux… | Commande |
+|---|---|
+| Suivre le Backend en direct | `stern --namespace development backend` |
+| Suivre tous les Pods du projet | `stern --namespace development --selector app.kubernetes.io/part-of=collectionr` |
+| Revoir les 10 dernières minutes, sans suivre | `stern --namespace development backend --since 10m --no-follow` |
+| Cibler un composant par son label | `stern --namespace development --selector app.kubernetes.io/name=postgresql` |
+
+`backend` est une **recherche dans le nom des Pods** : inutile de taper le nom complet (`backend-xxxxx`), et la complétion Tab n'est pas fiable ici.
+
+Démonstration : dans le terminal 1, `stern --namespace development backend` ; dans le terminal 2,
+`kubectl rollout restart deployment/backend --namespace development`. Le terminal 1 affiche `+ backend-<nouveau-nom>`, puis les logs de démarrage du nouveau Pod.
+
+### Lire la sortie
+
+| Ligne | Signification |
+|---|---|
+| `+ postgresql-0 › postgresql` | Stern **commence** à suivre ce Pod (puis son conteneur) |
+| `postgresql-0 postgresql <message>` | Une ligne de log : Pod, conteneur, puis message (une couleur par Pod) |
+| `- postgresql-0 › postgresql` | Stern **arrête** de suivre ce Pod (Pod supprimé, ou fin d'un `--no-follow`) |
+
+Les lignes de plusieurs Pods s'entremêlent : c'est normal, Stern les lit en parallèle. Chaque logiciel garde **son propre format** :
+Redis (`… * Ready to accept connections`), PostgreSQL (`… UTC [1] LOG: …`), nginx pour le Frontend (`… [notice] …`) ;
+seul le Backend écrit en **JSON** (`{"level":"info","service":"backend",…}`).
+
+> **Pour tester, utilise une route `/api/v1/...`** (ex. `curl -s -H "Host: api.collectionr.localhost" http://localhost/api/v1/nope`) :
+> chaque requête y produit une ligne JSON. `/health` n'est **volontairement pas journalisé** (il est hors de `/api/v1`) :
+> les sondes de K3s l'appellent toutes les quelques secondes et noieraient les logs.
+
+---
+
+## Convention de labels Kubernetes
+
+Toutes les ressources Kubernetes du projet appliquent la convention standard
+`app.kubernetes.io/*`, dès le premier manifest (namespace `development`) :
+
+| Label | Valeur | Usage |
+|---|---|---|
+| `app.kubernetes.io/name` | Nom du composant : `backend`, `postgresql`, `redis-ocr`… (`collectionr` pour le namespace) | Identifie un composant précis (Stern, NetworkPolicies) |
+| `app.kubernetes.io/part-of` | `collectionr` | Regroupement logique |
+| `app.kubernetes.io/managed-by` | `kubectl` | Outil de déploiement utilisé |
+| `app.kubernetes.io/component` | *(variable selon la ressource)* | Type de ressource — ex: `database` pour PostgreSQL, `backend` pour l'API. Non appliqué au namespace lui-même. |
+
+Cette convention permet aux NetworkPolicies, ServiceAccounts et Stern de sélectionner
+les bons Pods sans ambiguïté.
+
+Exemple :
+```yaml
+metadata:
+  labels:
+    app.kubernetes.io/name: backend
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: api
+    app.kubernetes.io/managed-by: kubectl
 ```
-✅ `no`
