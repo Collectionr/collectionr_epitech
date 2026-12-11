@@ -531,6 +531,40 @@ error: failed to push some refs to 'github.com:Collectionr/collectionr_epitech.g
 ---
 
 
+## Mises à jour de dépendances (Dependabot) — COLLR-927
+
+Dependabot surveille les dépendances du dépôt, configuré dans [`.github/dependabot.yml`](../.github/dependabot.yml). Écosystèmes couverts : npm (racine, `backend/`, `frontend/`), pip (`microservices/tcg/`, `microservices/worker-ocr/`), GitHub Actions et Docker (`backend/`, `frontend/apps/web/`, `microservices/tcg/`). Chaque lundi, il ouvre au maximum 5 PR par écosystème.
+
+### Types de PR
+
+| Type de PR | Contenu | Priorité |
+|---|---|---|
+| **Security update** | Correctif d'une faille connue, PR dédiée ouverte dès l'alerte (hors groupes) | Haute |
+| **Groupée minor/patch** | Mises à jour mineures et correctives d'un dossier, regroupées en une seule PR | Normale |
+| **Majeure** | Une PR par paquet (risque de rupture) | Planifiée |
+
+### Qui relit, sous quel délai
+
+Le relecteur est le Lead du dossier concerné, tel que défini dans [`.github/CODEOWNERS`](../.github/CODEOWNERS) (cohérent avec le Ruleset `dev` : approbation par un Lead).
+
+| Type de PR | Relecteur | Délai |
+|---|---|---|
+| Security update | Lead du dossier + 1 membre de `@Collectionr/devops` | **48 h ouvrées** |
+| Groupée minor/patch | Lead du dossier | **5 jours ouvrés** (avant le prochain lundi) |
+| Majeure | Lead du dossier + `@Collectionr/devops` | **2 semaines**, planifiée dans le board |
+| GitHub Actions / Docker | `@Collectionr/devops` | **5 jours ouvrés** |
+
+### Règles de traitement
+
+1. **CI verte obligatoire** avant tout merge : une PR dont la CI est rouge ne se merge jamais.
+2. **Pas d'auto-merge** : une personne relit toujours la PR, même pour un correctif.
+3. Pour une PR de sécurité, vérifier la sévérité dans *Security > Dependabot* et la merger en priorité.
+4. Si une mise à jour casse le build ou les tests, corriger dans la PR (commit sur la branche Dependabot) ou créer un ticket Jira.
+5. Si une mise à jour est incompatible ou refusée volontairement, fermer la PR avec un commentaire expliquant pourquoi, ou utiliser `@dependabot ignore this major version` (ou `this minor version`, `this dependency`).
+6. Une PR Dependabot ouverte depuis plus de 2 semaines sans décision est signalée en daily.
+
+---
+
 ## Contacts
 
 | Sujet | Personne | Rôle |
