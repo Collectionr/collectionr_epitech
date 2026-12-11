@@ -13,3 +13,12 @@ metadata:
     pod-security.kubernetes.io/enforce-version: latest
     pod-security.kubernetes.io/warn: restricted
     pod-security.kubernetes.io/warn-version: latest
+---
+# Compte "default" verrouillé : un Pod qui ne déclare pas son propre compte (serviceAccountName)
+# ne reçoit aucun jeton, donc aucun accès à l'API Kubernetes. Chaque service a son compte dédié.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: development
+automountServiceAccountToken: false

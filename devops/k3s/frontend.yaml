@@ -1,3 +1,17 @@
+# Identité propre du Frontend dans le cluster (S06 §3.2), sans aucun droit :
+# il sert des fichiers statiques et n'appelle pas l'API Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frontend
+  namespace: development
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,6 +34,7 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: web
     spec:
+      serviceAccountName: frontend
       # N'appelle pas l'API Kubernetes : pas de jeton.
       automountServiceAccountToken: false
       securityContext:

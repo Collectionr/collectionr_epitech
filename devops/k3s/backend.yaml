@@ -1,3 +1,17 @@
+# Identité propre du Backend dans le cluster (S06 §3.2), sans aucun droit : il n'appelle pas l'API
+# Kubernetes et reçoit ses secrets par ses variables d'environnement, jamais en les lisant par l'API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: backend
+  namespace: development
+  labels:
+    app.kubernetes.io/name: backend
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: api
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,6 +34,7 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: api
     spec:
+      serviceAccountName: backend
       # N'appelle pas l'API Kubernetes : pas de jeton.
       automountServiceAccountToken: false
       securityContext:

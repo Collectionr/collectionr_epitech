@@ -1,3 +1,17 @@
+# Identité propre du PostgreSQL dans le cluster (S06 §3.2), sans aucun droit :
+# il n'appelle pas l'API Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: postgresql
+  namespace: development
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: database
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -22,6 +36,7 @@ spec:
         app.kubernetes.io/managed-by: kubectl
         app.kubernetes.io/component: database
     spec:
+      serviceAccountName: postgresql
       # PostgreSQL n'appelle pas l'API Kubernetes : pas de jeton.
       automountServiceAccountToken: false
       securityContext:
