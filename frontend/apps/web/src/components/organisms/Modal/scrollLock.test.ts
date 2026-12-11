@@ -38,4 +38,23 @@ describe('lockScroll', () => {
     release();
     expect(root.style.paddingRight).toBe('');
   });
+
+  it('rétablit les styles d’origine avec leur priorité !important', () => {
+    root.style.setProperty('overflow', 'scroll', 'important');
+    root.style.setProperty('padding-right', '4px', 'important');
+    vi.spyOn(root, 'clientWidth', 'get').mockReturnValue(window.innerWidth - 17);
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      paddingRight: '4px',
+    } as CSSStyleDeclaration);
+
+    const release = lockScroll();
+    expect(root.style.getPropertyValue('overflow')).toBe('hidden');
+    expect(root.style.getPropertyValue('padding-right')).toBe('21px');
+
+    release();
+    expect(root.style.getPropertyValue('overflow')).toBe('scroll');
+    expect(root.style.getPropertyPriority('overflow')).toBe('important');
+    expect(root.style.getPropertyValue('padding-right')).toBe('4px');
+    expect(root.style.getPropertyPriority('padding-right')).toBe('important');
+  });
 });
