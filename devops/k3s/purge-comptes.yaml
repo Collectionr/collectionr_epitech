@@ -10,6 +10,20 @@
 #
 # Lancer à la main : kubectl create job --from=cronjob/purge-comptes purge-comptes-manuel --namespace development
 # =============================================================================
+# Identité propre du Job de purge RGPD dans le cluster (S06 §3.2), sans aucun droit :
+# même image que le Backend, mais un programme distinct, reconnaissable dans les logs d'audit.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: purge-comptes
+  namespace: development
+  labels:
+    app.kubernetes.io/name: purge-comptes
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: rgpd
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -37,8 +51,9 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: rgpd
     spec:
-      # 1 nouvel essai si la purge échoue (base momentanément indisponible…).
-      backoffLimit: 1
+      # 3 nouveaux essais si la purge échoue, espacés de plus en plus (environ 10 s, 20 s, 40 s) : au démarrage
+      # du PC, le rattrapage part avant que PostgreSQL et le DNS du cluster soient prêts (vu le 04/12/2026).
+      backoffLimit: 3
       # Arrêt forcé au-delà de 10 minutes.
       activeDeadlineSeconds: 600
       template:
@@ -50,6 +65,7 @@ spec:
         spec:
           # Never : chaque essai garde son propre Pod, donc ses logs.
           restartPolicy: Never
+          serviceAccountName: purge-comptes
           # La purge n'appelle pas l'API Kubernetes : pas de jeton.
           automountServiceAccountToken: false
           securityContext:
