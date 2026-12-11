@@ -140,6 +140,19 @@ describe('Button (rendu)', () => {
     expect(html).not.toContain('active:');
   });
 
+  it('relie le texte qui le décrit par aria-describedby, absent sans identifiant', () => {
+    expect(
+      renderToStaticMarkup(
+        <Button variant="primary" disabled aria-describedby="raison">
+          Envoyer
+        </Button>,
+      ),
+    ).toContain('aria-describedby="raison"');
+    expect(renderToStaticMarkup(<Button variant="primary">Envoyer</Button>)).not.toContain(
+      'aria-describedby',
+    );
+  });
+
   it("place l'icône à gauche du libellé, masquée aux lecteurs d'écran", () => {
     const html = renderToStaticMarkup(
       <Button variant="secondary" icon={<svg data-testid="icone" />}>

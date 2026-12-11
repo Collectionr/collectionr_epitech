@@ -1,0 +1,1 @@
+export { SignupBrandPanel } from './SignupBrandPanel';

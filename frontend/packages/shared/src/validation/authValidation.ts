@@ -74,3 +74,27 @@ export function validateUsername(username: string): string | undefined {
     ? 'Votre pseudo contient un caractère non autorisé.'
     : undefined;
 }
+
+/**
+ * Valide la confirmation d'un nouveau mot de passe : elle doit reprendre la saisie à l'identique.
+ * @param password - Nouveau mot de passe saisi
+ * @param confirmation - Confirmation saisie
+ */
+export function validatePasswordConfirmation(
+  password: string,
+  confirmation: string,
+): string | undefined {
+  if (confirmation === '') {
+    return 'Confirmez votre mot de passe.';
+  }
+  return confirmation === password ? undefined : 'Les mots de passe ne correspondent pas.';
+}
+
+/**
+ * Valide l'acceptation des conditions d'utilisation et de la politique de confidentialité,
+ * obligatoire pour créer un compte.
+ * @param accepted - Case cochée
+ */
+export function validateTermsAccepted(accepted: boolean): string | undefined {
+  return accepted ? undefined : 'Acceptez les CGU pour continuer.';
+}

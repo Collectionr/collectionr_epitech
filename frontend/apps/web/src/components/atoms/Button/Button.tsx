@@ -18,6 +18,8 @@ interface ButtonBaseProps {
   fullWidth?: boolean;
   /** Désactive le bouton avec l'attribut natif. */
   disabled?: boolean;
+  /** Identifiant d'un texte qui décrit le bouton, par exemple la raison de sa désactivation. */
+  'aria-describedby'?: string;
   /** Icône fournie par l'appelant, placée à gauche du libellé ; Button n'importe aucun atome. */
   icon?: ReactNode;
   /** Appelé au clic, sauf pendant le chargement. */
@@ -87,6 +89,7 @@ export function Button({
   type = 'button',
   fullWidth = false,
   disabled = false,
+  'aria-describedby': ariaDescribedBy,
   icon,
   onClick,
   loading = false,
@@ -119,6 +122,7 @@ export function Button({
       disabled={disabled}
       aria-busy={loading || undefined}
       aria-disabled={loading || undefined}
+      aria-describedby={ariaDescribedBy}
       onClick={handleClick}
     >
       <span className={LAYERS_CLASSES}>

@@ -28,8 +28,10 @@ export interface LoginFormProps {
   signupHref: string;
   /** Destination du lien « Mot de passe oublié ? ». */
   forgotPasswordHref: string;
-  /** Message affiché en tête du formulaire (session expirée…). */
+  /** Message affiché en tête du formulaire (session expirée, compte créé…). */
   notice?: ReactNode;
+  /** Adresse e-mail préremplie à l'affichage (compte tout juste créé) ; lue au montage uniquement. */
+  initialEmail?: string;
   /** Connexion sociale, sous le séparateur « ou » ; sans elle, ni séparateur ni boutons. */
   socialSection?: ReactNode;
 }
@@ -62,9 +64,10 @@ export function LoginForm({
   signupHref,
   forgotPasswordHref,
   notice,
+  initialEmail = '',
   socialSection,
 }: LoginFormProps) {
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
   const emailRef = useRef<HTMLInputElement>(null);
