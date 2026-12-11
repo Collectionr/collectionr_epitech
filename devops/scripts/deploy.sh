@@ -155,6 +155,17 @@ kubectl cluster-info >/dev/null 2>&1 || fail "Le cluster ne répond pas.
 STEP="création du namespace $NAMESPACE"
 HINT="le fichier $K3S_DIR/namespace.yaml existe et est valide"
 kubectl apply -f "$K3S_DIR/namespace.yaml" >/dev/null
+
+# Verrouiller le compte "default" : un Pod sans compte dédié ne reçoit aucun jeton (aucun accès à l'API).
+# Kubernetes crée ce compte lui-même, juste après le namespace : on attend qu'il existe, puis on le modifie.
+# (Le déclarer dans namespace.yaml provoque une erreur AlreadyExists sur un cluster neuf.)
+STEP="verrouillage du compte default"
+HINT="kubectl get serviceaccount default -n $NAMESPACE"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  kubectl get serviceaccount default -n "$NAMESPACE" >/dev/null 2>&1 && break
+  sleep 1
+done
+kubectl patch serviceaccount default -n "$NAMESPACE" -p '{"automountServiceAccountToken":false}' >/dev/null
 ok "Namespace $NAMESPACE prêt"
 
 # --- 5. Vérifier les Secrets (jamais dans Git, à créer sur chaque poste) ----

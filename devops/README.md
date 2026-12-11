@@ -554,8 +554,8 @@ Le namespace `development` applique la baseline sécurité S01 (COLLR-536) et un
 - **Le règlement Pod Security** (étiquettes de `namespace.yaml`) : `enforce: baseline` fait **refuser** par Kubernetes
   tout Pod privilégié, avec accès au PC hôte (`hostPath`, `hostNetwork`) ou avec des droits Linux ajoutés.
   `warn: restricted` **avertit** de ce qui pourrait encore être durci, sans rien bloquer.
-- **Le compte `default` verrouillé** : un Pod qui ne déclare pas son propre compte ne reçoit aucun jeton, donc aucun
-  accès à l'API Kubernetes.
+- **Le compte `default` verrouillé** par `deploy.sh` (juste après la création du namespace) : un Pod qui ne déclare pas
+  son propre compte ne reçoit aucun jeton, donc aucun accès à l'API Kubernetes.
 
 ### Le warning PostgreSQL au déploiement : normal
 
