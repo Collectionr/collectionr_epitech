@@ -100,7 +100,7 @@ Si la commande n'affiche rien, aucun hook ne se déclenche (et rien ne le signal
 |---|---|---|
 | `pre-commit` | `git commit` | Nom de la branche (sauf `main` et `dev`) ; ESLint + Prettier sur les `.ts` indexés de `backend/` ; Ruff sur les `.py` indexés de `microservices/tcg/` |
 | `commit-msg` | `git commit` | Message au format `type: description` ou `type(scope): description` |
-| `pre-push` | `git push` | `npm run lint` et `npm run test:cov` dans `backend/`, **seulement si le push modifie `backend/`** |
+| `pre-push` | `git push` | `npm run lint` et `npm run test:cov` dans `backend/`, **seulement si le push apporte un changement de ta branche dans `backend/`** (merger ou rebaser `dev` sur une branche qui n'y touche pas ne compte pas) |
 
 Les vérifications sur `backend/` demandent aussi `npm install` dans `backend/`, et Ruff demande le venv du
 [microservice TCG](../microservices/tcg/README.md).
