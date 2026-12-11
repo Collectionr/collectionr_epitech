@@ -151,6 +151,76 @@ describe('SignupIdentityStep', () => {
       expect(usernameInput().getAttribute('aria-invalid')).toBeNull();
     });
 
+    describe.each([
+      {
+        field: 'le pseudo',
+        input: usernameInput,
+        initialErrors: { username: 'Ce pseudo est déjà pris.' },
+        message: 'Ce pseudo est déjà pris.',
+        refused: 'Sacha',
+        changed: 'Sacha25',
+      },
+      {
+        field: 'l’e-mail',
+        input: emailInput,
+        initialErrors: { email: 'Cette adresse e-mail est déjà utilisée.' },
+        message: 'Cette adresse e-mail est déjà utilisée.',
+        refused: 'ash@exemple.fr',
+        changed: 'sacha@exemple.fr',
+      },
+    ])('erreur du back sur $field', ({ input, initialErrors, message, refused, changed }) => {
+      const initialValues = { username: 'Sacha', email: 'ash@exemple.fr' };
+
+      it('la garde à la sortie du champ tant que la valeur refusée n’a pas changé', () => {
+        renderStep({ initialValues, initialErrors });
+
+        fireEvent.blur(input());
+
+        expect(screen.getByText(message)).toBeDefined();
+        expect(input().getAttribute('aria-invalid')).toBe('true');
+      });
+
+      it('la garde à l’envoi et n’envoie pas la valeur refusée', () => {
+        const { onSubmit } = renderStep({ initialValues, initialErrors });
+
+        fireEvent.blur(input());
+        fireEvent.click(continueButton());
+
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(screen.getByText(message)).toBeDefined();
+        expect(document.activeElement).toBe(input());
+      });
+
+      it('la garde quand la valeur refusée revient avec des espaces en bordure', () => {
+        renderStep({ initialValues, initialErrors });
+
+        type(input(), ` ${refused} `);
+        fireEvent.blur(input());
+
+        expect(screen.getByText(message)).toBeDefined();
+      });
+
+      it('revalide le format seul dès que la valeur change, puis retrouve l’erreur si elle revient', () => {
+        const { onSubmit } = renderStep({ initialValues, initialErrors });
+
+        type(input(), changed);
+        fireEvent.blur(input());
+
+        expect(screen.queryByText(message)).toBeNull();
+        expect(input().getAttribute('aria-invalid')).toBeNull();
+
+        type(input(), refused);
+        fireEvent.blur(input());
+
+        expect(screen.getByText(message)).toBeDefined();
+
+        type(input(), changed);
+        fireEvent.click(continueButton());
+
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('ne place pas le focus sur un champ sans erreur reçue', () => {
       renderStep({ initialValues: { username: 'Sacha', email: 'ash@exemple.fr' } });
 

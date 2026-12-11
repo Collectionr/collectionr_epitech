@@ -205,6 +205,30 @@ describe('SignupPage', () => {
     },
   );
 
+  it.each([
+    ['Username is already taken', /Pseudo/, 'Ce pseudo est déjà pris.'],
+    ['Email is already registered', /Adresse e-mail/, 'Cette adresse e-mail est déjà utilisée.'],
+  ])(
+    'garde le message de « %s » en quittant le champ sans le modifier et reste à l’étape 1',
+    async (backMessage, label, message) => {
+      const { harness } = renderSignupPage(() => Promise.reject(conflict(backMessage)));
+      await completeIdentity();
+      completeSecurity();
+      await submitSecurity();
+      await waitFor(() => expect(currentStep()).toBe('Identité'));
+
+      fireEvent.blur(field(label));
+      expect(screen.getByText(message)).toBeDefined();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+
+      expect(currentStep()).toBe('Identité');
+      expect(screen.getByText(message)).toBeDefined();
+      expect(document.activeElement).toBe(field(label));
+      expect(harness.client.request).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('garde les mots de passe après un pseudo déjà pris, une fois le pseudo corrigé', async () => {
     const { harness } = renderSignupPage(() =>
       Promise.reject(conflict('Username is already taken')),
