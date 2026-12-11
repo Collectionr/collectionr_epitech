@@ -47,6 +47,10 @@ Backend                     Redis OCR                Shared Volume             W
 - **Redis ne porte que le statut.** Le résultat est un fichier, `jobs/{job_id}/result.json`, écrit
   sous un nom temporaire puis renommé : le backend ne lit jamais un fichier à moitié écrit.
   L'événement `done` n'est publié qu'une fois ce fichier complet.
+- **L'image est gardée après un échec que le backend peut réessayer** (`MODEL_UNAVAILABLE`,
+  `INFERENCE_FAILED`) : le nouvel essai relit le même fichier. Elle est supprimée sur `done` et sur
+  toute autre erreur. Si le backend ne rejoue pas le job, c'est lui qui supprime le dossier
+  ([contrat §6.2](../../docs/AI/workflow/contrat-backend-worker-ocr.md#62-codes-derreur)).
 - **Un job livré deux fois n'est pas recalculé.** Si un `result.json` valide existe déjà pour ce
   `job_id`, le worker republie `done` sans relancer l'inférence.
 - **Un job pris après son échéance (`expires_at`) n'est pas traité** : le worker répond
@@ -61,15 +65,15 @@ Backend                     Redis OCR                Shared Volume             W
 Codes d'erreur publiés par le worker (leur sens et les réessais sont dans le
 [contrat §6.2](../../docs/AI/workflow/contrat-backend-worker-ocr.md#62-codes-derreur)) :
 
-| Code | Quand le worker le publie |
-| --- | --- |
-| `INVALID_JOB` | le message du job ne respecte pas le contrat |
-| `JOB_EXPIRED` | le job est pris après `expires_at` |
-| `IMAGE_NOT_FOUND` | l'image n'est pas dans le volume |
-| `IMAGE_UNREADABLE` | le moteur ne peut pas décoder l'image |
-| `NO_CARD_DETECTED` | le moteur ne trouve aucune carte |
-| `MODEL_UNAVAILABLE` | le moteur ne peut pas tourner (modèle non chargé, mémoire insuffisante) |
-| `INFERENCE_FAILED` | tout autre échec : erreur du moteur, sortie que le contrat refuse, volume inaccessible (droits, erreur d'E/S), `result.json` impossible à écrire |
+| Code | Quand le worker le publie | Image |
+| --- | --- | --- |
+| `INVALID_JOB` | le message du job ne respecte pas le contrat | pas touchée |
+| `JOB_EXPIRED` | le job est pris après `expires_at` | supprimée |
+| `IMAGE_NOT_FOUND` | l'image n'est pas dans le volume | — |
+| `IMAGE_UNREADABLE` | le moteur ne peut pas décoder l'image | supprimée |
+| `NO_CARD_DETECTED` | le moteur ne trouve aucune carte | supprimée |
+| `MODEL_UNAVAILABLE` | le moteur ne peut pas tourner (modèle non chargé, mémoire insuffisante) | **gardée** |
+| `INFERENCE_FAILED` | tout autre échec : erreur du moteur, sortie que le contrat refuse, volume inaccessible (droits, erreur d'E/S), `result.json` impossible à écrire | **gardée** |
 
 Le texte qui accompagne un code est fixe : aucun chemin du volume ni message d'une bibliothèque ne
 sort du worker. Le détail d'une erreur est dans ses journaux.
@@ -202,23 +206,34 @@ Dans un second, le script :
 python -m scripts.enqueue_jobs --count 5 --failures 2
 ```
 
-```text
-queued      job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-…
-processing  job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-error       job 1/5  131235be-39c4-4aec-b36f-d101795bbd3c
-…
-  #  status      duration  error
-  1  error              -  INFERENCE_FAILED
-  2  error              -  INFERENCE_FAILED
-  3  done            1 ms  -
-  4  done            1 ms  -
-  5  done            1 ms  -
+Le script écrit ses logs comme le worker : une ligne JSON par événement sur stdout, au niveau
+`LOG_LEVEL` (voir « Logs »). Le début de chaque ligne (`time`, `level`, `service`, `logger`) est
+retiré ici :
 
-expected outcome for every job: yes
-processed in FIFO order:        yes
-images deleted by the worker:   yes
+```text
+"msg": "Job queued", "job_id": "131235be-…", "number": 1, "total": 5
+…
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "processing", "error_code": null
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "error", "error_code": "INFERENCE_FAILED"
+…
+"msg": "Job outcome", "job_id": "131235be-…", "number": 1, "status": "error", "duration_ms": null, "error_code": "INFERENCE_FAILED", "outcome_as_expected": true, "image_as_expected": true
+…
+"msg": "Job outcome", "job_id": "c0ffee00-…", "number": 5, "status": "done", "duration_ms": 1, "error_code": null, "outcome_as_expected": true, "image_as_expected": true
+"msg": "Jobs checked", "outcomes_as_expected": true, "fifo_order": true, "images_as_expected": true
 ```
+
+| Message | Niveau | Champs |
+| --- | --- | --- |
+| `Job queued` | info | `job_id`, `number`, `total` |
+| `Job status received` | info | `job_id`, `number`, `total`, `status`, `error_code` |
+| `Job outcome` | info, error si le job ne finit pas comme attendu | `job_id`, `number`, `status` (`null` : le worker n'a pas répondu), `duration_ms`, `error_code`, `outcome_as_expected`, `image_as_expected` |
+| `Jobs checked` | info, error si une vérification échoue | `outcomes_as_expected`, `fifo_order`, `images_as_expected` |
+| `Invalid event ignored` | warn | `entry_id` |
+| `Redis unreachable` | error | `error_type` |
+
+`Jobs checked` est la dernière ligne : chaque job a fini comme attendu, ils ont été traités dans
+l'ordre, et la règle sur les images est respectée (supprimées par le worker, sauf celles des jobs
+en échec réessayable, ici les deux `INFERENCE_FAILED`, qu'il doit garder).
 
 | Option | Rôle |
 | --- | --- |
@@ -228,14 +243,14 @@ images deleted by the worker:   yes
 | `--no-wait` | dépose les jobs et rend la main, sans suivre leur traitement ni nettoyer le volume |
 
 Code de sortie : `0` si tous les jobs se terminent comme attendu, dans l'ordre, et que le worker a
-supprimé leurs images ; `1` sinon ; `2` si Redis est injoignable.
+supprimé ou gardé chaque image selon la règle ci-dessus ; `1` sinon ; `2` si Redis est injoignable.
 
 Scénarios à rejouer pour vérifier l'indépendance et la robustesse :
 
 | Scénario | Comment | Résultat attendu |
 | --- | --- | --- |
 | Worker arrêté | `--no-wait --timeout 300`, puis démarrer le worker | les jobs attendent, puis sont traités dans l'ordre |
-| Job en échec | `--failures 1` | le job passe en `error`, les suivants sont traités |
+| Job en échec | `--failures 1` | le job passe en `error` (`INFERENCE_FAILED`), son image est gardée, les suivants sont traités |
 | Job trop vieux | `--no-wait --timeout 1`, attendre, puis démarrer le worker | `Expired job not processed`, événement `JOB_EXPIRED`, image supprimée |
 | Arrêt brutal en plein job | tuer le processus, puis le relancer | `Unfinished jobs taken back`, le job interrompu est repris en premier |
 | Reprise par un autre worker | tuer un worker en plein job, en lancer un second avec un autre `OCR_CONSUMER_NAME` et `OCR_CLAIM_MIN_IDLE=2` | `Jobs of a stopped worker taken over`, le job est terminé par le second |
@@ -312,10 +327,10 @@ Le code (identifiants, commentaires, messages de log) est en anglais ; la docume
 - **Un job que personne ne prend reste dans `ocr:jobs`.** Le worker supprime une entrée quand il
   l'acquitte ; tant qu'aucun worker ne tourne, les jobs déposés s'accumulent. Si un second groupe
   devait lire ce flux un jour, la suppression à l'acquittement serait à revoir.
-- **L'image est supprimée même après une erreur réessayable.** Le contrat (§2) demande de supprimer
-  l'image sur toute erreur, et prévoit (§6.2) que le backend réessaie `MODEL_UNAVAILABLE` et
-  `INFERENCE_FAILED`. Pour réessayer, le backend doit donc écrire l'image à nouveau, sinon le second
-  essai répond `IMAGE_NOT_FOUND`. À trancher avec le backend.
+- **Une image gardée pour un réessai attend le backend.** Après `MODEL_UNAVAILABLE` ou
+  `INFERENCE_FAILED`, le worker ne la supprime pas : c'est au backend de supprimer le dossier du job
+  quand il ne le rejoue pas, et à son nettoyage de secours de rattraper le reste. Tant que cette
+  partie du backend n'est pas livrée (COLLR-420), ces images restent sur le volume.
 - **Un job repris est rejoué en entier**, sauf si son `result.json` est déjà écrit : le traitement
   doit rester rejouable sans effet de bord.
 - **Un job repris à un worker arrêté a peu de temps devant lui.** Avec les valeurs par défaut, la
@@ -327,5 +342,6 @@ Le code (identifiants, commentaires, messages de log) est en anglais ; la docume
   nom change (pod recréé sous un autre nom), ses jobs sont repris comme ceux d'un worker arrêté,
   après `OCR_CLAIM_MIN_IDLE`.
 - **Droits sur le volume à vérifier au déploiement** (COLLR-749) : le worker doit pouvoir écrire dans
-  `jobs/{job_id}/` et y supprimer l'image, le backend doit pouvoir supprimer `result.json`.
+  `jobs/{job_id}/` et y supprimer l'image, le backend doit pouvoir supprimer le dossier du job
+  (`result.json`, et l'image gardée après un échec réessayable).
 - **Noms des flux et du groupe à confirmer** avec le backend (contrat §3).

@@ -2,11 +2,13 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from app.inference.engine import ModelUnavailableError
 from app.jobs import consumer as consumer_module
 from app.jobs.contract import MESSAGE_MAX_BYTES, PAYLOAD_FIELD
 from app.jobs.models import Event, Job
@@ -159,17 +161,17 @@ def test_every_event_follows_the_contract(worker: Worker) -> None:
 
 
 @pytest.mark.parametrize(
-    ("image", "code"),
+    ("image", "code", "image_kept"),
     [
-        (b"fail", "INFERENCE_FAILED"),
-        (b"unreadable", "IMAGE_UNREADABLE"),
-        (b"no-card", "NO_CARD_DETECTED"),
-        (b"no-model", "MODEL_UNAVAILABLE"),
-        (b"crash", "INFERENCE_FAILED"),
+        (b"fail", "INFERENCE_FAILED", True),
+        (b"unreadable", "IMAGE_UNREADABLE", False),
+        (b"no-card", "NO_CARD_DETECTED", False),
+        (b"no-model", "MODEL_UNAVAILABLE", True),
+        (b"crash", "INFERENCE_FAILED", True),
     ],
 )
 def test_a_failure_of_the_engine_is_reported_with_its_code(
-    worker: Worker, image: bytes, code: str
+    worker: Worker, image: bytes, code: str, image_kept: bool
 ) -> None:
     job = worker.submit(image)
 
@@ -177,8 +179,38 @@ def test_a_failure_of_the_engine_is_reported_with_its_code(
 
     assert worker.statuses_of(job) == ["processing", f"error:{code}"]
     assert worker.volume.read_result(job.job_id) is None
-    assert not worker.volume.has_image(job)
+    # Kept only after a failure the backend may queue again (contract §6.2).
+    assert worker.volume.has_image(job) is image_kept
     assert worker.queue.unacknowledged_count() == 0
+
+
+def test_a_retry_reads_the_image_the_failed_attempt_left(worker: Worker) -> None:
+    job = worker.submit(job=build_job(attempt=1))
+
+    def out_of_memory(image: Path) -> None:
+        raise ModelUnavailableError("CUDA out of memory on device 0")
+
+    worker.engine.on_predict = out_of_memory
+    worker.consumer.run()
+    assert worker.statuses_of(job) == ["processing", "error:MODEL_UNAVAILABLE"]
+    assert worker.volume.has_image(job)
+
+    # What the backend does with a retryable failure: the same job, queued again
+    # with the next attempt number, and no new image.
+    again = restarted(worker)
+    again.submit(content=None, job=build_job(job.job_id, attempt=2))
+    again.consumer.run()
+
+    assert worker.statuses_of(job) == [
+        "processing",
+        "error:MODEL_UNAVAILABLE",
+        "processing",
+        "done",
+    ]
+    assert again.engine.calls == [job.job_id]
+    # The job is over for good: the image goes.
+    assert not again.volume.has_image(job)
+    assert again.queue.unacknowledged_count() == 0
 
 
 @pytest.mark.parametrize("image", [b"fail", b"crash", b"no-model"])
@@ -330,7 +362,8 @@ def test_a_result_that_cannot_be_written_fails_the_job(
 
     assert worker.statuses_of(job) == ["processing", "error:INFERENCE_FAILED"]
     assert len(logged(caplog, "Result file could not be written")) == 1
-    assert not worker.volume.has_image(job)
+    # A failure the backend may queue again: the image is kept for the retry.
+    assert worker.volume.has_image(job)
 
 
 def test_an_image_that_cannot_be_deleted_does_not_fail_the_job(
