@@ -34,6 +34,43 @@ function clickBackdrop() {
   fireEvent.click(getDialog());
 }
 
+/**
+ * Simule une animation de sortie en cours sur le dialog : `close()` attend `finish()`.
+ * `stop()` retire la simulation : les fermetures suivantes n'ont plus d'animation.
+ */
+function holdExitAnimation(dialog: HTMLDialogElement) {
+  let resolveExit: () => void = () => undefined;
+  const finished = new Promise<void>((resolve) => {
+    resolveExit = resolve;
+  });
+  Object.defineProperty(dialog, 'getAnimations', {
+    configurable: true,
+    value: () => [{ finished }],
+  });
+  return {
+    async finish() {
+      await act(async () => {
+        resolveExit();
+        await finished;
+      });
+    },
+    stop() {
+      Reflect.deleteProperty(dialog, 'getAnimations');
+    },
+  };
+}
+
+/** Champ hors du Modal, qui peut prendre le focus pendant sa sortie (écran qui focalise un champ). */
+function ModalWithOtherField({ open, mounted = true }: { open: boolean; mounted?: boolean }) {
+  return (
+    <>
+      <button type="button">Ouvrir</button>
+      <input aria-label="Autre champ" />
+      {mounted && <Modal open={open} onClose={vi.fn()} title={TITLE} />}
+    </>
+  );
+}
+
 /** Modal contrôlé par un état local, ouvert par un bouton déclencheur, comme dans un écran. */
 function ControlledModal({
   dismissible,
@@ -114,14 +151,7 @@ describe('Modal : ouverture et fermeture', () => {
 
   it('attend la fin de l’animation de sortie avant close(), et l’annule s’il se rouvre', async () => {
     const { rerender } = render(<Modal open onClose={vi.fn()} title={TITLE} />);
-    let finishExit: () => void = () => undefined;
-    const exit = new Promise<void>((resolve) => {
-      finishExit = resolve;
-    });
-    Object.defineProperty(getDialog(), 'getAnimations', {
-      configurable: true,
-      value: () => [{ finished: exit }],
-    });
+    const exit = holdExitAnimation(getDialog());
 
     rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
     expect(getDialog().className).toContain('animate-fade-out');
@@ -129,31 +159,18 @@ describe('Modal : ouverture et fermeture', () => {
 
     rerender(<Modal open onClose={vi.fn()} title={TITLE} />);
     expect(getDialog().className).toContain('animate-modal-in');
-    await act(async () => {
-      finishExit();
-      await exit;
-    });
+    await exit.finish();
 
     expect(getDialog().open).toBe(true);
   });
 
   it('se ferme à la fin de l’animation de sortie', async () => {
     const { rerender } = render(<Modal open onClose={vi.fn()} title={TITLE} />);
-    let finishExit: () => void = () => undefined;
-    const exit = new Promise<void>((resolve) => {
-      finishExit = resolve;
-    });
-    Object.defineProperty(getDialog(), 'getAnimations', {
-      configurable: true,
-      value: () => [{ finished: exit }],
-    });
+    const exit = holdExitAnimation(getDialog());
 
     rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
     expect(getDialog().open).toBe(true);
-    await act(async () => {
-      finishExit();
-      await exit;
-    });
+    await exit.finish();
 
     expect(getDialog().open).toBe(false);
   });
@@ -374,6 +391,39 @@ describe('Modal : focus', () => {
     expect(getDialog().open).toBe(false);
     expect(focus).not.toHaveBeenCalled();
   });
+  it('ne reprend pas le focus pris par un autre champ pendant la sortie', async () => {
+    const { rerender } = render(<ModalWithOtherField open={false} />);
+    act(() => screen.getByRole('button', { name: 'Ouvrir' }).focus());
+    rerender(<ModalWithOtherField open />);
+    const exit = holdExitAnimation(getDialog());
+
+    rerender(<ModalWithOtherField open={false} />);
+    const otherField = screen.getByRole('textbox', { name: 'Autre champ' });
+    act(() => otherField.focus());
+    await exit.finish();
+
+    expect(getDialog().open).toBe(false);
+    expect(document.activeElement).toBe(otherField);
+  });
+
+  it('démonté pendant la sortie : la fermeture différée est annulée et le focus reste où il est', async () => {
+    const { rerender } = render(<ModalWithOtherField open={false} />);
+    const trigger = screen.getByRole('button', { name: 'Ouvrir' });
+    act(() => trigger.focus());
+    rerender(<ModalWithOtherField open />);
+    const dialog = getDialog();
+    const exit = holdExitAnimation(dialog);
+    const close = vi.spyOn(dialog, 'close');
+
+    rerender(<ModalWithOtherField open={false} />);
+    rerender(<ModalWithOtherField open={false} mounted={false} />);
+    const otherField = screen.getByRole('textbox', { name: 'Autre champ' });
+    act(() => otherField.focus());
+    await exit.finish();
+
+    expect(close).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(otherField);
+  });
 });
 
 describe('Modal : fermetures', () => {
@@ -543,6 +593,48 @@ describe('Modal : défilement de la page', () => {
     unmount();
 
     expect(root.style.overflow).toBe('');
+  });
+
+  it('garde la page bloquée pendant l’animation de sortie, et la débloque après close()', async () => {
+    const { rerender } = render(<Modal open onClose={vi.fn()} title={TITLE} />);
+    const exit = holdExitAnimation(getDialog());
+
+    rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
+    expect(getDialog().open).toBe(true);
+    expect(root.style.overflow).toBe('hidden');
+
+    await exit.finish();
+    expect(getDialog().open).toBe(false);
+    expect(root.style.overflow).toBe('');
+  });
+
+  it('démonté pendant l’animation de sortie : débloque la page tout de suite', () => {
+    const { rerender, unmount } = render(<Modal open onClose={vi.fn()} title={TITLE} />);
+    holdExitAnimation(getDialog());
+    rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
+    expect(root.style.overflow).toBe('hidden');
+
+    unmount();
+
+    expect(root.style.overflow).toBe('');
+  });
+
+  it('rouvert pendant sa sortie : ne prend pas un second verrou', async () => {
+    const { rerender } = render(<Modal open onClose={vi.fn()} title={TITLE} />);
+    const exit = holdExitAnimation(getDialog());
+    rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
+    rerender(<Modal open onClose={vi.fn()} title={TITLE} />);
+    expect(root.style.overflow).toBe('hidden');
+    exit.stop();
+
+    rerender(<Modal open={false} onClose={vi.fn()} title={TITLE} />);
+    await exit.finish();
+
+    expect(getDialog().open).toBe(false);
+    expect(root.style.overflow).toBe('');
+    // Compteur de verrous revenu à zéro : un nouveau Modal bloque de nouveau la page.
+    rerender(<Modal open onClose={vi.fn()} title="Autre" />);
+    expect(root.style.overflow).toBe('hidden');
   });
 
   it('deux Modals ouverts l’un après l’autre ne laissent pas la page bloquée', () => {

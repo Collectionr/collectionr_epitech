@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef } from 'react';
-import type { MouseEvent, PointerEvent, ReactNode, SyntheticEvent } from 'react';
+import type { MouseEvent, PointerEvent, ReactNode, RefObject, SyntheticEvent } from 'react';
 
 import { Button, Icon, Text } from '@/components/atoms';
 
@@ -119,7 +119,8 @@ const FOCUSABLE_SELECTOR = [
 
 /**
  * Ferme le dialog à la fin de son animation de sortie, tout de suite s'il n'en a pas (mouvement
- * réduit, styles absents). Rend une fonction qui annule cette fermeture, si le Modal se rouvre.
+ * réduit, styles absents). Rend une fonction qui annule cette fermeture, si le Modal se rouvre ou
+ * s'il est démonté.
  */
 function closeAfterExit(dialog: HTMLDialogElement, onClosed: () => void): () => void {
   let cancelled = false;
@@ -144,14 +145,38 @@ function closeAfterExit(dialog: HTMLDialogElement, onClosed: () => void): () => 
   };
 }
 
+/** Lève le verrou de défilement détenu par le Modal, une seule fois. */
+function releaseScroll(releaseScrollRef: RefObject<(() => void) | undefined>) {
+  const release = releaseScrollRef.current;
+  releaseScrollRef.current = undefined;
+  release?.();
+}
+
+/**
+ * Rend le focus au déclencheur, s'il est encore dans le document et que le focus est libre :
+ * sur `<body>` ou encore dans le dialog. Un focus pris ailleurs entre-temps est conservé.
+ */
+function restoreFocus(dialog: HTMLDialogElement, triggerRef: RefObject<HTMLElement | null>) {
+  const trigger = triggerRef.current;
+  triggerRef.current = null;
+  const activeElement = document.activeElement;
+  const isFocusFree =
+    activeElement === null || activeElement === document.body || dialog.contains(activeElement);
+  if (trigger?.isConnected && isFocusFree) {
+    trigger.focus();
+  }
+}
+
 /**
  * Fenêtre modale du design system, rendue par un `<dialog>` natif ouvert avec `showModal()` :
  * le navigateur piège le focus, rend le fond inerte et signale Échap (`cancel`).
  *
  * À l'ouverture, le Modal mémorise l'élément qui avait le focus, bloque le défilement de la page
- * et place le focus initial. À la fermeture, il rétablit le défilement et rend le focus à cet
- * élément, s'il est encore dans le document. La fermeture vient toujours du parent (`open`) :
- * Échap, le bouton fermer et le clic sur le fond appellent seulement `onClose`.
+ * et place le focus initial. Une fois le dialog fermé (après l'animation de sortie), il rétablit
+ * le défilement et rend le focus à cet élément, s'il est encore dans le document et que personne
+ * n'a pris le focus entre-temps. Démonté, il rétablit le défilement tout de suite. La fermeture
+ * vient toujours du parent (`open`) : Échap, le bouton fermer et le clic sur le fond appellent
+ * seulement `onClose`.
  */
 export function Modal(props: ModalProps) {
   const { open, onClose, title, size = 'sm', dismissible = true } = props;
@@ -163,6 +188,7 @@ export function Modal(props: ModalProps) {
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const cancelPendingCloseRef = useRef<(() => void) | undefined>(undefined);
+  const releaseScrollRef = useRef<(() => void) | undefined>(undefined);
   const pointerDownOnBackdropRef = useRef(false);
 
   const isConfirm = props.variant === 'confirm';
@@ -201,24 +227,31 @@ export function Modal(props: ModalProps) {
       triggerRef.current = activeElement instanceof HTMLElement ? activeElement : null;
     }
 
-    const unlockScroll = lockScroll();
+    // Rouvert pendant sa sortie, le Modal garde le verrou qu'il n'a pas encore levé.
+    releaseScrollRef.current ??= lockScroll();
     if (!dialog.open) {
       dialog.showModal();
     }
     focusInitialElementOnOpen();
 
     return () => {
-      unlockScroll();
       cancelPendingCloseRef.current = closeAfterExit(dialog, () => {
         cancelPendingCloseRef.current = undefined;
-        const trigger = triggerRef.current;
-        triggerRef.current = null;
-        if (trigger?.isConnected) {
-          trigger.focus();
-        }
+        releaseScroll(releaseScrollRef);
+        restoreFocus(dialog, triggerRef);
       });
     };
   }, [open]);
+
+  // Démonté : la fermeture différée n'a plus lieu, et la page est débloquée tout de suite.
+  useEffect(
+    () => () => {
+      cancelPendingCloseRef.current?.();
+      cancelPendingCloseRef.current = undefined;
+      releaseScroll(releaseScrollRef);
+    },
+    [],
+  );
 
   function requestClose() {
     if (dismissible) {
