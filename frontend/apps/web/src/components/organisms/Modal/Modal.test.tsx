@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { FormField } from '@/components/molecules';
 
@@ -37,13 +37,14 @@ function clickBackdrop() {
 /**
  * Simule une animation de sortie en cours sur le dialog : `close()` attend `finish()`.
  * `stop()` retire la simulation : les fermetures suivantes n'ont plus d'animation.
+ * Posée sur `HTMLDialogElement.prototype`, elle vaut aussi pour un dialog pas encore rendu.
  */
-function holdExitAnimation(dialog: HTMLDialogElement) {
+function holdExitAnimation(target: object) {
   let resolveExit: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => {
     resolveExit = resolve;
   });
-  Object.defineProperty(dialog, 'getAnimations', {
+  Object.defineProperty(target, 'getAnimations', {
     configurable: true,
     value: () => [{ finished }],
   });
@@ -55,7 +56,7 @@ function holdExitAnimation(dialog: HTMLDialogElement) {
       });
     },
     stop() {
-      Reflect.deleteProperty(dialog, 'getAnimations');
+      Reflect.deleteProperty(target, 'getAnimations');
     },
   };
 }
@@ -431,29 +432,29 @@ describe('Modal : focus', () => {
   });
 
   it('ne rend pas le focus à un déclencheur retiré du document', () => {
-    function RemovedTrigger() {
-      const [open, setOpen] = useState(false);
+    function RemovableTrigger({ open, showTrigger }: { open: boolean; showTrigger: boolean }) {
       return (
         <>
-          {!open && (
-            <button type="button" onClick={() => setOpen(true)}>
-              Ouvrir
-            </button>
-          )}
-          <Modal open={open} onClose={() => setOpen(false)} title={TITLE} />
+          {showTrigger && <button type="button">Ouvrir</button>}
+          <Modal open={open} onClose={vi.fn()} title={TITLE} />
         </>
       );
     }
-    render(<RemovedTrigger />);
-    const trigger = openFromTrigger();
+    const { rerender } = render(<RemovableTrigger open={false} showTrigger />);
+    const trigger = screen.getByRole('button', { name: 'Ouvrir' });
+    act(() => trigger.focus());
+    rerender(<RemovableTrigger open showTrigger />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Fermer' }));
+
+    rerender(<RemovableTrigger open showTrigger={false} />);
     expect(trigger.isConnected).toBe(false);
     const focus = vi.spyOn(trigger, 'focus');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Fermer' }));
+    rerender(<RemovableTrigger open={false} showTrigger={false} />);
 
     expect(getDialog().open).toBe(false);
     expect(focus).not.toHaveBeenCalled();
   });
+
   it('ne reprend pas le focus pris par un autre champ pendant la sortie', async () => {
     const { rerender } = render(<ModalWithOtherField open={false} />);
     act(() => screen.getByRole('button', { name: 'Ouvrir' }).focus());
@@ -633,6 +634,111 @@ describe('Modal : fermetures', () => {
 
     expect(getDialog().open).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('Modal : StrictMode', () => {
+  it('double passage des effets à l’ouverture : ne ferme pas, un seul verrou, focus initial conservé', async () => {
+    // Animation d'entrée en cours : le nettoyage simulé de l'effet d'ouverture programme une
+    // fermeture différée. Le nettoyage simulé de l'effet de démontage l'annule et lève le verrou ;
+    // le second passage de l'effet d'ouverture l'annulerait aussi, puis reprend un seul verrou.
+    const animation = holdExitAnimation(HTMLDialogElement.prototype);
+    onTestFinished(() => animation.stop());
+    const close = vi.spyOn(HTMLDialogElement.prototype, 'close');
+    const { unmount } = render(
+      <StrictMode>
+        <Modal open onClose={vi.fn()} title={TITLE}>
+          <input aria-label="Nom de la collection" />
+        </Modal>
+      </StrictMode>,
+    );
+    const field = screen.getByRole('textbox', { name: 'Nom de la collection' });
+
+    await animation.finish();
+
+    expect(close).not.toHaveBeenCalled();
+    expect(getDialog().open).toBe(true);
+    expect(document.activeElement).toBe(field);
+    expect(root.style.overflow).toBe('hidden');
+
+    unmount();
+    expect(root.style.overflow).toBe('');
+  });
+
+  it('sans animation : place le focus initial et reste ouvert après le double passage des effets', async () => {
+    const onClose = vi.fn();
+    render(
+      <StrictMode>
+        <Modal open onClose={onClose} title={TITLE}>
+          <input aria-label="Nom de la collection" />
+        </Modal>
+      </StrictMode>,
+    );
+    // Laisse passer l'événement close émis par la fermeture du nettoyage simulé.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(getDialog().open).toBe(true);
+    expect(document.activeElement).toBe(
+      screen.getByRole('textbox', { name: 'Nom de la collection' }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('rend le focus au déclencheur d’un Modal monté à l’ouverture', () => {
+    function ModalMountedOnOpen() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Ouvrir
+          </button>
+          {open && <Modal open onClose={() => setOpen(false)} title={TITLE} />}
+        </>
+      );
+    }
+    render(
+      <StrictMode>
+        <ModalMountedOnOpen />
+      </StrictMode>,
+    );
+    const trigger = openFromTrigger();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Fermer' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fermer' }));
+
+    expect(document.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('lève son verrou une seule fois : un autre Modal ouvert garde la page bloquée', () => {
+    function TwoModals({ firstOpen }: { firstOpen: boolean }) {
+      return (
+        <>
+          <Modal open={firstOpen} onClose={vi.fn()} title="Premier" />
+          <ControlledModal />
+        </>
+      );
+    }
+    const { rerender } = render(
+      <StrictMode>
+        <TwoModals firstOpen />
+      </StrictMode>,
+    );
+    expect(root.style.overflow).toBe('hidden');
+
+    openFromTrigger();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Fermer' })[1]);
+    expect(document.querySelectorAll('dialog')[1]?.open).toBe(false);
+    expect(root.style.overflow).toBe('hidden');
+
+    rerender(
+      <StrictMode>
+        <TwoModals firstOpen={false} />
+      </StrictMode>,
+    );
+    expect(root.style.overflow).toBe('');
   });
 });
 
