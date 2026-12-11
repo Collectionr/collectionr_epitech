@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, createRef } from 'react';
 import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
@@ -308,6 +308,20 @@ describe('Button (interactions)', () => {
     act(() => button.click());
 
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('transmet la ref au button natif, qui peut prendre le focus', () => {
+    const ref = createRef<HTMLButtonElement>();
+    const button = render(
+      <Button variant="ghost" ref={ref}>
+        Annuler
+      </Button>,
+    );
+
+    expect(ref.current).toBe(button);
+    act(() => ref.current?.focus());
+
+    expect(document.activeElement).toBe(button);
   });
 
   it('reçoit le focus clavier', () => {
