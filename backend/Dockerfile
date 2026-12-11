@@ -37,9 +37,9 @@ RUN npm run build
 # (a devDependency), none of which are in the runtime image.
 # Placed before `runtime` so that `docker build` (no --target) still produces the runtime image.
 #
-#   docker build --target tools -t collectionr-backend-tools backend/
-#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools                      # migrate deploy (default)
-#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools npm run prisma:seed  # seed
+#   docker build --target tools -t collectionr-backend-tools:dev backend/
+#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools:dev                      # migrate deploy (default)
+#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools:dev npm run prisma:seed  # seed
 #
 # SEED_DEMO_DATA=true|false controls the demo accounts (see backend/README.md).
 # ---------------------------------------------------------------------------

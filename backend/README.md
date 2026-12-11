@@ -62,19 +62,29 @@ Comptes de démo (créés par `prisma:seed` selon `SEED_DEMO_DATA=true|false` ; 
 
 ### Migrations et seed depuis une image (étape `tools` du Dockerfile)
 
-L'image d'exécution ne contient ni `prisma/` ni `ts-node`. L'étape `tools` du `Dockerfile` (construite sur l'étape `build`, utilisateur non-root) permet d'appliquer les migrations et le seed sans Node.js local ni tunnel. `docker build backend/` produit toujours l'image d'exécution.
+L'image d'exécution ne contient ni `prisma/` ni `ts-node`. L'étape `tools` du `Dockerfile` (construite sur l'étape `build`, utilisateur non-root) permet d'appliquer les migrations et le seed sans Node.js local. `docker build backend/` produit toujours l'image d'exécution.
+
+Le tag `:dev` suit la convention des images locales : sans tag, Docker met `:latest`, que K3s va chercher sur Internet au lieu d'utiliser la copie locale.
+
+Depuis un poste, le conteneur tourne hors du cluster : il faut toujours ouvrir le tunnel (`./devops/scripts/dev.sh`) pour joindre PostgreSQL. Dans le conteneur, `localhost` désigne le conteneur lui-même, d'où `host.docker.internal` (Docker Desktop).
 
 ```bash
-docker build --target tools -t collectionr-backend-tools backend/
+docker build --target tools -t collectionr-backend-tools:dev backend/
 
 # Migrations (commande par défaut : npx prisma migrate deploy)
-docker run --rm -e DATABASE_URL=postgresql://... collectionr-backend-tools
+docker run --rm -e DATABASE_URL=postgresql://USER:PASSWORD@host.docker.internal:5432/DB collectionr-backend-tools:dev
 
 # Seed
-docker run --rm -e DATABASE_URL=postgresql://... collectionr-backend-tools npm run prisma:seed
+docker run --rm -e DATABASE_URL=postgresql://USER:PASSWORD@host.docker.internal:5432/DB collectionr-backend-tools:dev npm run prisma:seed
 ```
 
-Les variables du seed (`SEED_DEMO_DATA`, `SEED_DEMO_PASSWORD`) se passent avec `-e`, comme ci-dessus.
+Avec un Docker natif sous Linux (sans Docker Desktop), ajouter `--network host` et garder `localhost` dans l'URL :
+
+```bash
+docker run --rm --network host -e DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/DB collectionr-backend-tools:dev
+```
+
+Les variables du seed (`SEED_DEMO_DATA`, `SEED_DEMO_PASSWORD`) se passent aussi avec `-e`.
 
 Pièges :
 
