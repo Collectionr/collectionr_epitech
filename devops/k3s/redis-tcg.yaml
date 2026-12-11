@@ -1,3 +1,17 @@
+# Identité propre du Redis TCG dans le cluster (S06 §3.2), sans aucun droit :
+# il n'appelle pas l'API Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: redis-tcg
+  namespace: development
+  labels:
+    app.kubernetes.io/name: redis-tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: queue
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -39,6 +53,7 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: queue
     spec:
+      serviceAccountName: redis-tcg
       # Redis n'appelle pas l'API Kubernetes : pas de jeton.
       automountServiceAccountToken: false
       securityContext:

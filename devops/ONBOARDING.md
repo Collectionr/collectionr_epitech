@@ -511,6 +511,7 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `namespaces "development" not found` | Namespace pas encore créé | `kubectl apply -f devops/k3s/namespace.yaml` | §3.1 |
 | `deploy.sh` : « Secrets manquants » | Secrets pas créés sur ce poste | Commandes de la section « Secrets » du README | §3.1 |
 | `deploy.sh` refuse de tourner (contexte `k3d-*`) | Mauvais cluster visé | Arrête k3d, reviens sur K3s | §4 |
+| `Warning: would violate PodSecurity "restricted:latest"` sur **`postgresql`** au déploiement | Avertissement attendu : PostgreSQL garde ses droits de démarrage (écart justifié de la baseline sécurité). Ce n'est **pas** une erreur (`statefulset.apps/postgresql configured`) | **Rien à faire.** Si un **autre** service apparaît dans ce warning, préviens le DevOps | [README](./README.md#sécurité-des-pods) |
 | `no context exists with the name: "collectionr"` | Poste installé avant décembre 2026 : ton contexte s'appelle encore `default` | `kubectl config rename-context default collectionr` | §2 |
 | `no context exists with the name: "k3d-…"` | L'ancien script d'installation (avant décembre 2026) a remplacé ton kubeconfig | `k3d kubeconfig merge --all --kubeconfig-merge-default` | §2 |
 | `ErrImagePull` / `ImagePullBackOff` | Image absente du cluster | Tag `:dev` (pas `:latest`) + import | §3.2 |

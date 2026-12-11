@@ -22,6 +22,7 @@ Documentation opérationnelle pour l'équipe Cloud/DevOps : scripts d'installati
 11. [Sécurité CI/CD — Gitleaks et Fail-Fast](#sécurité-cicd--gitleaks-et-fail-fast)
 12. [Accès nominatifs (cluster partagé)](#accès-nominatifs-cluster-partagé)
 13. [CI / CD](#ci--cd)
+14. [Sécurité des Pods](#sécurité-des-pods)
 
 ---
 
@@ -542,3 +543,72 @@ Fonctionnement commun :
 - **Fail-fast sécurité (`gitleaks`)** : scan de secrets exécuté en premier avant les jobs applicatifs.
 - **Alerting (`notify-failure`)** : notification automatique en cas d'échec d'un pipeline.
 - **Formatage YAML** : indentation de **2 espaces**, sans tabulations ni espaces en fin de ligne, avec un saut de ligne final.
+
+---
+
+## Sécurité des Pods
+
+Le namespace `development` applique la baseline sécurité S01 (COLLR-536) et un compte de service par application
+(COLLR-538). Deux protections sont automatiques :
+
+- **Le règlement Pod Security** (étiquettes de `namespace.yaml`) : `enforce: baseline` fait **refuser** par Kubernetes
+  tout Pod privilégié, avec accès au PC hôte (`hostPath`, `hostNetwork`) ou avec des droits Linux ajoutés.
+  `warn: restricted` **avertit** de ce qui pourrait encore être durci, sans rien bloquer.
+- **Le compte `default` verrouillé** par `deploy.sh` (juste après la création du namespace) : un Pod qui ne déclare pas
+  son propre compte ne reçoit aucun jeton, donc aucun accès à l'API Kubernetes.
+
+### Le warning PostgreSQL au déploiement : normal
+
+`deploy.sh` affiche à chaque fois :
+```
+Warning: would violate PodSecurity "restricted:latest": unrestricted capabilities (container "postgresql" ...), runAsNonRoot != true ...
+statefulset.apps/postgresql configured
+```
+**C'est attendu, rien à faire.** L'image officielle de PostgreSQL démarre en root pour préparer son dossier de données :
+c'est l'écart justifié de la baseline (à réévaluer en Staging). `configured` confirme que le déploiement est accepté.
+
+⚠️ Si un **autre** service apparaît dans ce warning, son manifest n'est pas durci : appliquer le modèle ci-dessous.
+
+### Ajouter un nouveau service : le modèle à copier
+
+Tout nouveau manifest (Worker OCR, Workers TCG…) reprend ces réglages, comme Backend, TCG ou Redis :
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mon-service                  # un compte par service, au même nom
+  namespace: development
+automountServiceAccountToken: false  # aucun accès à l'API Kubernetes
+---
+# … dans le Deployment / StatefulSet, sous spec.template.spec :
+      serviceAccountName: mon-service
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000                # l'utilisateur prévu par l'image (voir son Dockerfile)
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mon-service
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+```
+
+Aucun Role ni RoleBinding : un service qui n'appelle pas l'API Kubernetes n'a besoin d'aucun droit.
+
+### Vérifier
+
+Quels Pods n'atteignent pas encore le niveau le plus strict (rien n'est modifié, `--dry-run`) :
+```bash
+kubectl label namespace development pod-security.kubernetes.io/enforce=restricted --overwrite --dry-run=server
+```
+✅ Seul `postgresql-0` apparaît.
+
+Un compte n'a aucun droit (exemple avec le Backend) :
+```bash
+kubectl auth can-i get secrets --namespace development --as=system:serviceaccount:development:backend
+```
+✅ `no`

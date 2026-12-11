@@ -7,6 +7,20 @@
 #
 # Image locale : docker build -t collectionr-tcg:dev microservices/tcg/
 # =============================================================================
+# Identité propre du Microservice TCG dans le cluster (S06 §3.2), sans aucun droit :
+# il n'appelle pas l'API Kubernetes et reçoit ses secrets par ses variables d'environnement.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tcg
+  namespace: development
+  labels:
+    app.kubernetes.io/name: tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: microservice
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,6 +59,7 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: microservice
     spec:
+      serviceAccountName: tcg
       # Le TCG n'appelle pas l'API Kubernetes : pas de jeton.
       automountServiceAccountToken: false
       securityContext:
