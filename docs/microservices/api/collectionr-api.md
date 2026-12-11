@@ -102,8 +102,9 @@ Recherche et autocomplétion dans le catalogue. Chemin complet : `GET /api/v1/ca
 #### Paramètres
 
 Tous sont optionnels, mais il en faut **au moins un** parmi `q`, `query`, `name`, `set` et `number`.
-Un paramètre vide ou fait d'espaces est ignoré. Les espaces de début et de fin sont retirés ; le
-texte est normalisé en Unicode NFC. Un paramètre inconnu est refusé (400).
+Un critère de recherche vide ou fait d'espaces est ignoré (sauf `q` ou `query` vide quand l'autre est
+rempli : 400). Un `limit` ou un `language` vide est refusé (400). Les espaces de début et de fin
+sont retirés ; le texte est normalisé en Unicode NFC. Un paramètre inconnu est refusé (400).
 
 | Paramètre | Type | Règle | Cherche dans |
 | --- | --- | --- | --- |
@@ -234,7 +235,7 @@ Autres appels :
 
 ```
 GET /api/v1/cards/search?q=4                       # un chiffre seul : les cartes numérotées 4, 04 ou 004 d'abord
-GET /api/v1/cards/search?number=006                # renvoie « 006 », puis « 6 » (équivalents), puis les numéros contenant « 006 »
+GET /api/v1/cards/search?number=006                # d'abord les numéros 6, 06 et 006 (même rang, triés par nom), puis ceux qui contiennent « 006 »
 GET /api/v1/cards/search?name=Dracaufeu&language=fr   # noms français affichés et triés en français
 GET /api/v1/cards/search?name=Pikachu&set=Base&number=58   # trois filtres combinés avec ET
 GET /api/v1/cards/search?q=a                       # 400 : une lettre seule est refusée
