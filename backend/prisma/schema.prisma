@@ -223,13 +223,13 @@ model CardSet {
 }
 
 /// Card of a set, from TCGdex `GET /v2/{lang}/cards/{id}` (en + fr merged in one row).
-/// Catalogue interface contract (ADR-015): UPSERT on `tcgdexId`. Prices are out of scope; the printings of a
+/// Catalogue interface contract (ADR-015): UPSERT on `tcgdexId`. Prices are in `card_prices`; the printings of a
 /// card are in `variants`. Attacks, abilities, weaknesses, resistances and retreat cost are deliberately not stored.
 model Card {
-  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  setId           String      @db.Uuid
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  setId           String       @db.Uuid
   /// TCGdex card id, identical in every language (e.g. swsh3-20, sv03.5-006).
-  tcgdexId        String      @unique
+  tcgdexId        String       @unique
   /// TCGdex localId: the number inside the set, as printed. A string because of leading zeros (006) and prefixes (TG01).
   number          String
   nameEn          String
@@ -243,26 +243,27 @@ model Card {
   /// Absent on most Trainer and Energy cards, present on a few (Fossils, Clefairy Doll).
   hp              Int?
   /// Energy types in English (Fire, Water…). Empty for most Trainer and Energy cards, but TCGdex does type some (e.g. a Psychic Energy).
-  types           String[]    @default([])
+  types           String[]     @default([])
   /// National Pokédex numbers of the Pokémon (e.g. [6] for Charizard): links every card of the same Pokémon,
   /// across sets and languages. Several numbers on cards that show several Pokémon.
-  dexIds          Int[]       @default([])
+  dexIds          Int[]        @default([])
   /// Name of the Pokémon this one evolves from (e.g. Charizard V for Charizard VMAX).
   evolveFromEn    String?
   evolveFromFr    String?
   /// Evolution stage, in English: Basic, Stage1, Stage2, VMAX… The front-end translates it.
   stage           String?
   /// Last modification of the card on the TCGdex side (TCGdex `updated`): lets the sync skip unchanged cards.
-  tcgdexUpdatedAt DateTime?   @db.Timestamptz(6)
+  tcgdexUpdatedAt DateTime?    @db.Timestamptz(6)
   /// TCGdex asset base URLs, without extension (append /high.webp for instance): nothing is stored locally.
   imageUrlEn      String?
   imageUrlFr      String?
-  set             CardSet     @relation(fields: [setId], references: [id], onDelete: Restrict)
+  set             CardSet      @relation(fields: [setId], references: [id], onDelete: Restrict)
   variants        Variant[]
   cardEntries     CardEntry[]
-  createdAt       DateTime    @default(now()) @db.Timestamptz(6)
+  collectLogs     CollectLog[]
+  createdAt       DateTime     @default(now()) @db.Timestamptz(6)
   /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.
-  updatedAt       DateTime    @default(now()) @updatedAt @db.Timestamptz(6)
+  updatedAt       DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
 
   @@index([setId])
   @@map("cards")
@@ -271,7 +272,7 @@ model Card {
 /// One printing of a card (normal, reverse holo, 1st edition stamped…), from TCGdex `variants_detailed`.
 /// Catalogue interface contract (ADR-015): UPSERT on `(cardId, tcgdexVariantId)`. The TCGdex variantId is NOT
 /// unique on its own: it identifies a kind of printing and is shared by many cards (the 16 first cards of base1
-/// carry the same four). Collection items and prices will point at `id`.
+/// carry the same four). Collection items and prices point at `id`.
 /// Codes are stored in English only (lower case, kebab-case): TCGdex French labels are partly untranslated.
 model Variant {
   id                  String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -293,6 +294,7 @@ model Variant {
   cardtraderProductId Int?
   card                Card        @relation(fields: [cardId], references: [id], onDelete: Restrict)
   cardEntries         CardEntry[]
+  cardPrices          CardPrice[]
   createdAt           DateTime    @default(now()) @db.Timestamptz(6)
   /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.
   updatedAt           DateTime    @default(now()) @updatedAt @db.Timestamptz(6)
@@ -365,4 +367,136 @@ model CardEntry {
   @@index([collectionId, addedAt(sort: Desc), id(sort: Desc)])
   @@index([cardId])
   @@map("card_entries")
+}
+
+/// Raw condition of a price, as PokeTrace gives it. Not CardCondition: PokeTrace has a MINT state of its own
+/// that the cards in a collection do not know (CDC §3.1.4), and widening that enum would touch the collections.
+enum PriceCondition {
+  MINT
+  NM
+  LP
+  MP
+  HP
+  DMG
+}
+
+/// Market a price comes from, as PokeTrace splits them: United States (USD) or Europe (EUR).
+enum PriceMarket {
+  US
+  EU
+}
+
+/// Latest known price of one printing, for one market and marketplace, one language and either a raw condition or a
+/// grade (COLLR-799, ADR-019). Price interface contract: written only by the TCG workers with raw UPSERTs,
+/// read by the backend. The conflict target is the `card_prices_identity_key` index.
+/// Exactly one of the two is filled, enforced by a CHECK written by hand in the migration:
+/// raw price (`condition`) or graded price (`gradingCompany` + `grade`).
+/// The index is NULLS NOT DISTINCT (also written by hand, Prisma cannot declare it): without it, the NULL
+/// columns of a price would make every replay insert a duplicate.
+model CardPrice {
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  cardId         String          @db.Uuid
+  /// Required: a price is always the price of a printing (normal, reverse, holo…).
+  variantId      String          @db.Uuid
+  /// Provider the price was collected from, lower case (poketrace).
+  source         String
+  /// US and European prices of a card are two different prices: part of the identity.
+  market         PriceMarket
+  /// Marketplace the provider took it from, lower case (cardmarket, cardmarket_unsold, tcgplayer, ebay…).
+  marketplace    String
+  /// Language of the physical card, as in card_entries. Independent of the market: French eBay sales
+  /// belong to the US market at PokeTrace.
+  language       CardLanguage
+  /// Raw condition. NULL for a graded price, and for an aggregate of every condition (condition, company and
+  /// grade all NULL, e.g. Cardmarket's main price).
+  condition      PriceCondition?
+  /// Grading company, upper case (PSA, BGS, CGC…). NULL for a raw price.
+  gradingCompany String?
+  /// Grade given by that company, as in card_entries.gradingNote. NULL for a raw price.
+  grade          Decimal?        @db.Decimal(3, 1)
+  /// Currency of the market, as the provider gives it: USD for US, EUR for EU (CHECK). Never converted
+  /// before writing, hence no default.
+  currency       String
+  /// Reference price (the average of the source).
+  price          Decimal         @db.Decimal(10, 2)
+  /// The fields below are NULL when the source does not provide them.
+  lowPrice       Decimal?        @db.Decimal(10, 2)
+  highPrice      Decimal?        @db.Decimal(10, 2)
+  saleCount      Int?
+  median3d       Decimal?        @db.Decimal(10, 2)
+  median7d       Decimal?        @db.Decimal(10, 2)
+  median30d      Decimal?        @db.Decimal(10, 2)
+  /// Rolling averages of the source (Cardmarket trend figures).
+  avg1d          Decimal?        @db.Decimal(10, 2)
+  avg7d          Decimal?        @db.Decimal(10, 2)
+  avg30d         Decimal?        @db.Decimal(10, 2)
+  /// Page of the card on the marketplace.
+  url            String?
+  /// When the worker collected this value: what the backend shows as the date of the price.
+  scrapedAt      DateTime        @default(now()) @db.Timestamptz(6)
+  /// Composite key (cardId, variantId) -> variants(cardId, id): the variant is a printing of THAT card.
+  variant        Variant         @relation(fields: [cardId, variantId], references: [cardId, id], onDelete: Restrict)
+  history        PriceHistory[]
+  createdAt      DateTime        @default(now()) @db.Timestamptz(6)
+  /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.
+  updatedAt      DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@unique([variantId, source, market, marketplace, language, condition, gradingCompany, grade], map: "card_prices_identity_key")
+  @@index([cardId, variantId])
+  @@map("card_prices")
+}
+
+/// One point per day of a price of `card_prices` (COLLR-799, ADR-019): what the curves and the prediction
+/// read. Price interface contract: UPSERT on `(cardPriceId, recordedOn)`, so a replay the same day updates
+/// the point instead of adding one. The identity of the price (printing, source, market, language,
+/// condition or grade) and its currency are those of the parent row.
+model PriceHistory {
+  cardPriceId String    @db.Uuid
+  /// Day the value is for, in UTC (the date of the source for an imported history).
+  recordedOn  DateTime  @db.Date
+  price       Decimal   @db.Decimal(10, 2)
+  lowPrice    Decimal?  @db.Decimal(10, 2)
+  highPrice   Decimal?  @db.Decimal(10, 2)
+  saleCount   Int?
+  median3d    Decimal?  @db.Decimal(10, 2)
+  median7d    Decimal?  @db.Decimal(10, 2)
+  median30d   Decimal?  @db.Decimal(10, 2)
+  avg1d       Decimal?  @db.Decimal(10, 2)
+  avg7d       Decimal?  @db.Decimal(10, 2)
+  avg30d      Decimal?  @db.Decimal(10, 2)
+  cardPrice   CardPrice @relation(fields: [cardPriceId], references: [id], onDelete: Restrict)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  /// Prisma only maintains it for its own writes: a raw SQL UPSERT must set it explicitly.
+  updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@id([cardPriceId, recordedOn])
+  @@map("price_history")
+}
+
+/// Outcome of one collection attempt (docs/microservices/marketplace/marketplace-scraper.md §6 and §8).
+enum CollectStatus {
+  success
+  error
+  skipped
+  cache_hit
+}
+
+/// Trace of the collections run by the TCG workers (COLLR-799). Written by the workers only, append and
+/// close (finishedAt). Never holds a secret, a URL with a key, nor a raw error message of a client library.
+model CollectLog {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// NULL for an attempt that is not about one card (a whole batch, a quota reached).
+  cardId     String?       @db.Uuid
+  card       Card?         @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  /// Provider that was called (poketrace), or cache.
+  source     String
+  method     String        @default("api")
+  status     CollectStatus
+  errorMsg   String?
+  startedAt  DateTime      @default(now()) @db.Timestamptz(6)
+  finishedAt DateTime?     @db.Timestamptz(6)
+
+  @@index([startedAt])
+  @@index([cardId, startedAt])
+  @@map("collect_logs")
 }

@@ -172,6 +172,12 @@ Toutes les cartes  →  1 fois par jour (cron `0 3 * * *`, à 3 h du matin)
 
 # 6. Modèle de données
 
+> **Contrat en vigueur :** les tables `card_prices`, `price_history` et `collect_logs` sont migrées
+> depuis COLLR-799. Leurs colonnes, clés et règles d'UPSERT sont dans
+> [schema-sql.md](../../database/schema-sql.md) (« Prix : contrat d'interface »), qui **remplace les
+> modèles ci-dessous** (variante obligatoire, marché et place de marché, devise d'origine, gradation
+> séparée de l'état, un point d'historique par jour). Les référentiels du §7 s'y retrouvent à jour.
+
 > Le **schéma est la propriété du backend NestJS (Prisma)** ; le worker Python écrit via `psycopg 3`
 > avec des **UPSERT idempotents**. Les deux représentations doivent rester strictement alignées.
 > Ce schéma est le **contrat d'interface** : les workers n'écrivent en base **qu'à partir de ce
@@ -250,6 +256,10 @@ et une **langue identifiée**.
 référentiel (ex. « Near Mint » → `NM`, « Lightly Played » → `LP`).
 
 ## 7.2 Devises
+
+> **Remplacé (COLLR-799) :** les prix ne sont **plus convertis en euros** à l'écriture. Le marché
+> américain est stocké en dollars, le marché européen en euros : ce sont deux prix différents, et non
+> le même montant dans deux devises. Voir [schema-sql.md](../../database/schema-sql.md).
 
 Toutes les devises sont converties en **EUR** (référence). La conversion USD→EUR s'appuie sur une
 API de taux de change, avec taux mis en cache et rafraîchis périodiquement.
