@@ -21,7 +21,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const classes =
-  'text-display text-h1 text-data text-button-label bg-ecrin bg-lisere p-space-16 transition-opacity duration-snap focus-indicator font-bold font-sans font-mono font-sans-extrabold font-mono-semibold h-control h-control-compact p-control border-alerte/lisere-active h-badge min-w-badge max-w-form max-w-topbar-search max-w-modal-sm max-w-modal-md backdrop:bg-ecrin/scrim w-sidebar animate-fade-in animate-spin animate-pulse';
+  'text-display text-h1 text-data text-button-label bg-ecrin bg-lisere p-space-16 transition-opacity duration-snap focus-indicator font-bold font-sans font-mono font-sans-extrabold font-mono-semibold h-control h-control-compact p-control border-alerte/lisere-active h-badge min-w-badge max-w-form max-w-topbar-search max-w-modal-sm max-w-modal-md backdrop:bg-ecrin/scrim w-sidebar animate-fade-in animate-modal-in animate-fade-out backdrop:animate-fade-in animate-spin animate-pulse';
 
 async function compile(platform: 'web' | 'mobile') {
   const config = require(
@@ -80,9 +80,21 @@ describe('raccordement du design system', () => {
     expect(css).toContain(`max-width: ${sizing.form}px`);
     expect(css).toContain(`max-width: ${sizing['topbar-search']}px`);
     expect(css).toContain(`width: ${sizing.sidebar}px`);
-    // Seul le fondu d'apparition est généré, à la durée snap des tokens.
+    // Fondus et entrée du Modal, aux durées des tokens ; aucune animation générique de Tailwind.
     expect(css).toContain('@keyframes fade-in');
     expect(css).toContain('animation: fade-in var(--duration-snap)');
+    expect(css).toContain('@keyframes modal-in');
+    expect(css).toContain(`transform: translateY(${spacing['space-8']}px)`);
+    expect(css).toContain('animation: modal-in var(--duration-snap)');
+    expect(css).toContain('@keyframes fade-out');
+    expect(css).toMatch(/animation: fade-out var\(--duration-instant\) [^;]+ forwards/);
+    let backdropAnimation = '';
+    root.walkRules(/animate-fade-in::backdrop$/, (rule) => {
+      rule.walkDecls('animation', (declaration) => {
+        backdropAnimation = declaration.value;
+      });
+    });
+    expect(backdropAnimation).toContain('fade-in var(--duration-snap)');
     expect(css).not.toContain('.animate-spin');
     expect(css).not.toContain('.animate-pulse');
     // Les opacités de liséré s'appliquent aussi à une couleur pleine (Button danger).
@@ -161,6 +173,8 @@ describe('raccordement du design system', () => {
     expect(JSON.stringify(rules?.['text-h1'])).toContain(fonts.sans.native[700]);
     expect(rules?.['font-bold']).toBeUndefined();
     expect(rules?.['animate-fade-in']).toBeUndefined();
+    expect(rules?.['animate-modal-in']).toBeUndefined();
+    expect(rules?.['animate-fade-out']).toBeUndefined();
     expect(JSON.stringify(rules?.['font-sans-extrabold'])).toContain(fonts.sans.native[800]);
     expect(JSON.stringify(rules?.['font-mono-semibold'])).toContain(fonts.mono.native[600]);
     const transitions = rules?.['duration-snap']?.n;
