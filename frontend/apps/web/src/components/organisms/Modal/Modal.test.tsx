@@ -339,6 +339,69 @@ describe('Modal : focus', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Fermer' }));
   });
 
+  it('ignore un premier champ désactivé par son fieldset', () => {
+    render(
+      <Modal open onClose={vi.fn()} title={TITLE}>
+        <fieldset disabled>
+          <input aria-label="Champ verrouillé" />
+        </fieldset>
+        <input aria-label="Champ libre" />
+      </Modal>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Champ libre' }));
+  });
+
+  it('ignore un premier champ masqué ou inerte', () => {
+    render(
+      <Modal open onClose={vi.fn()} title={TITLE}>
+        <div hidden>
+          <input aria-label="Champ masqué" />
+        </div>
+        <div inert>
+          <input aria-label="Champ inerte" />
+        </div>
+        <input aria-label="Champ visible" />
+      </Modal>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Champ visible' }));
+  });
+
+  it('passe au champ suivant quand un champ refuse le focus', () => {
+    const { rerender } = render(
+      <Modal open={false} onClose={vi.fn()} title={TITLE}>
+        <input aria-label="Champ refusant" />
+        <input aria-label="Champ suivant" />
+      </Modal>,
+    );
+    vi.spyOn(
+      screen.getByRole('textbox', { name: 'Champ refusant', hidden: true }),
+      'focus',
+    ).mockImplementation(() => undefined);
+
+    rerender(
+      <Modal open onClose={vi.fn()} title={TITLE}>
+        <input aria-label="Champ refusant" />
+        <input aria-label="Champ suivant" />
+      </Modal>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Champ suivant' }));
+  });
+
+  it('sans champ utilisable, place le focus initial sur le premier élément focusable', () => {
+    render(
+      <Modal open onClose={vi.fn()} title={TITLE}>
+        <fieldset disabled>
+          <input aria-label="Champ verrouillé" />
+        </fieldset>
+      </Modal>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Fermer' }));
+  });
+
   it('variante confirm primary : place le focus initial sur l’action', () => {
     render(<Modal {...confirmProps()} />);
 

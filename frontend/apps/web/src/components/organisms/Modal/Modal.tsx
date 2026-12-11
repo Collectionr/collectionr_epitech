@@ -108,14 +108,38 @@ const CLOSE_BUTTON_CLASSES =
 const CLOSE_BUTTON_ENABLED_CLASSES = 'hover:text-archive';
 const CLOSE_BUTTON_DISABLED_CLASSES = 'opacity-disabled';
 
-const FIELD_SELECTOR =
-  'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])';
+const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 const FOCUSABLE_SELECTOR = [
-  'button:not([disabled])',
+  'button',
   'a[href]',
   FIELD_SELECTOR,
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
+
+/**
+ * Élément utilisable : ni désactivé (`:disabled` couvre aussi un `<fieldset disabled>`), ni
+ * masqué par `hidden`, ni dans un élément inerte. Un élément masqué par le CSS refuse le focus :
+ * `focusFirstUsable` passe alors au suivant.
+ */
+function isUsable(element: HTMLElement): boolean {
+  return !element.matches(':disabled') && element.closest('[hidden], [inert]') === null;
+}
+
+/**
+ * Place le focus sur le premier élément utilisable qui l'accepte, en essayant les candidats un par
+ * un. Rend `false` si aucun ne l'a pris.
+ */
+function focusFirstUsable(candidates: Iterable<HTMLElement>): boolean {
+  for (const element of candidates) {
+    if (isUsable(element)) {
+      element.focus();
+      if (document.activeElement === element) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /**
  * Ferme le dialog à la fin de son animation de sortie, tout de suite s'il n'en a pas (mouvement
@@ -197,18 +221,17 @@ export function Modal(props: ModalProps) {
 
   /**
    * Confirm danger : « Annuler » ; confirm primary : l'action. Variante par défaut : premier champ
-   * du contenu, sinon premier élément focusable du dialog.
+   * utilisable du contenu, sinon premier élément focusable utilisable du dialog.
    */
   function focusInitialElement() {
-    let target: HTMLElement | null | undefined;
     if (isConfirm) {
-      target = isDanger ? cancelButtonRef.current : confirmButtonRef.current;
-    } else {
-      target =
-        contentRef.current?.querySelector<HTMLElement>(FIELD_SELECTOR) ??
-        dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (isDanger ? cancelButtonRef.current : confirmButtonRef.current)?.focus();
+      return;
     }
-    target?.focus();
+    const fields = contentRef.current?.querySelectorAll<HTMLElement>(FIELD_SELECTOR) ?? [];
+    if (!focusFirstUsable(fields)) {
+      focusFirstUsable(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []);
+    }
   }
 
   const focusInitialElementOnOpen = useEffectEvent(focusInitialElement);
