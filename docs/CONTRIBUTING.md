@@ -85,6 +85,28 @@ refactor(bullmq): simplification worker OCR pipeline
 
 ---
 
+## Hooks Git (Husky)
+
+À activer **une fois** par clone, depuis la **racine** du repo :
+
+```bash
+npm ci
+git config core.hooksPath   # doit afficher : .husky/_
+```
+
+Si la commande n'affiche rien, aucun hook ne se déclenche (et rien ne le signale) : relance `npm ci` à la racine.
+
+| Hook | Quand | Ce qu'il vérifie |
+|---|---|---|
+| `pre-commit` | `git commit` | Nom de la branche (sauf `main` et `dev`) ; ESLint + Prettier sur les `.ts` indexés de `backend/` ; Ruff sur les `.py` indexés de `microservices/tcg/` |
+| `commit-msg` | `git commit` | Message au format `type: description` ou `type(scope): description` |
+| `pre-push` | `git push` | `npm run lint` et `npm run test:cov` dans `backend/`, **seulement si le push apporte un changement de ta branche dans `backend/`** (merger ou rebaser `dev` sur une branche qui n'y touche pas ne compte pas) |
+
+Les vérifications sur `backend/` demandent aussi `npm install` dans `backend/`, et Ruff demande le venv du
+[microservice TCG](../microservices/tcg/README.md).
+
+---
+
 ## Règles essentielles
 
 - Un ticket = une branche
@@ -433,7 +455,7 @@ Ce schéma décrit le parcours d'une modification, du poste local jusqu'à la br
 flowchart TD
     subgraph P1["Phase 1 - Environnement Local"]
         A["Développement"] --> B["git commit / push"]
-        B --> C{"Vérifications Husky<br/>(en cours de mise en place)"}
+        B --> C{"Vérifications Husky"}
         C -- "Nom/Format invalide" --> D["❌ Rejeté localement"]
         C -- "Échec tests" --> D
         C -- "Valide" --> E["✅ Push autorisé vers GitHub"]
@@ -484,7 +506,7 @@ flowchart TD
 
 | Étape | Règle |
 |---|---|
-| **Local (Husky)** | *(En cours de mise en place)* Nom/format valides et tests au vert avant tout push |
+| **Local (Husky)** | Nom/format valides ; lint et tests backend au vert si le push modifie `backend/` ([détail](#hooks-git-husky)) |
 | **Branche `dev`** | CI au vert et 1 approbation minimum (Lead obligatoire) |
 | **Branche `main`** | CI au vert et 1 approbation minimum (Admin obligatoire) + push direct interdit |
 

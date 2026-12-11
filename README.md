@@ -55,6 +55,11 @@ Les rapports HTML sont écrits dans `frontend/coverage/` (ignoré par Git) :
 | web + shared | `frontend/coverage/web-shared/index.html` |
 | mobile       | `frontend/coverage/mobile/index.html`     |
 
+## Hooks Git
+
+Après le clone, lancer `npm ci` à la racine du dépôt pour activer les hooks (détail :
+[docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md#hooks-git-husky)).
+
 ## Documentation d'équipe
 
 | Besoin | Où |
