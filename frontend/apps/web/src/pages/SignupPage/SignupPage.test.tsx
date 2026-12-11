@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it } from 'vitest';
@@ -77,14 +77,19 @@ async function submitSecurity() {
 }
 
 describe('SignupPage', () => {
-  it('affiche l’étape 1 dans AuthLayout, avec le nom Collectionr côté marque', async () => {
+  it('affiche l’étape 1 dans AuthLayout, avec l’argumentaire de l’inscription côté marque', async () => {
     renderSignupPage();
 
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Créer votre compte' }),
     ).toBeDefined();
     expect(currentStep()).toBe('Identité');
-    expect(screen.getByRole('complementary').textContent).toBe('Collectionr');
+    const brandPanel = screen.getByRole('complementary');
+    expect(
+      within(brandPanel).getByText('Votre collection Pokémon TCG, enfin rangée.'),
+    ).toBeDefined();
+    expect(within(brandPanel).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(brandPanel).getByRole('figure')).toBeDefined();
     expect(screen.getByRole('link', { name: 'Connexion' }).getAttribute('href')).toBe('/connexion');
     expect(screen.queryByText('ou')).toBeNull();
     await waitFor(() => expect(document.title).toBe('Inscription · Collectionr'));

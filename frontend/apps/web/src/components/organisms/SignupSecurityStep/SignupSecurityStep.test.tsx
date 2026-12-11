@@ -9,6 +9,8 @@ import type { SignupSecurityStepProps } from './SignupSecurityStep';
 
 const VALID_VALUES = { password: 'pikachu25', confirmation: 'pikachu25', acceptedTerms: true };
 
+const TERMS_HINT = 'Cochez la case des conditions pour créer votre compte.';
+
 function renderStep(props: Partial<SignupSecurityStepProps> = {}) {
   const onSubmit = props.onSubmit ?? vi.fn();
   const onBack = props.onBack ?? vi.fn();
@@ -222,14 +224,6 @@ describe('SignupSecurityStep', () => {
         screen.queryByText('Utilisez au moins 8 caractères, dont une lettre et un chiffre.'),
       ).toBeNull();
     });
-
-    it('ne réclame pas la case CGU à sa sortie, seulement à l’envoi', () => {
-      renderStep();
-
-      fireEvent.blur(termsCheckbox());
-
-      expect(screen.queryByText('Acceptez les CGU pour continuer.')).toBeNull();
-    });
   });
 
   describe('envoi', () => {
@@ -265,13 +259,13 @@ describe('SignupSecurityStep', () => {
 
     it('place le focus sur le premier champ invalide sans envoyer', () => {
       const { onSubmit } = renderStep();
+      fireEvent.click(termsCheckbox());
 
       fireEvent.click(submitButton());
 
       expect(onSubmit).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(passwordInput());
       expect(screen.getByText('Confirmez votre mot de passe.')).toBeDefined();
-      expect(screen.getByText('Acceptez les CGU pour continuer.')).toBeDefined();
     });
 
     it('place le focus sur la confirmation quand elle ne correspond pas', () => {
@@ -287,36 +281,47 @@ describe('SignupSecurityStep', () => {
       expect(screen.getByText('Les mots de passe ne correspondent pas.')).toBeDefined();
     });
 
-    it('réclame la case CGU à l’envoi et y place le focus', () => {
+    it('active le bouton quand la case est cochée et le désactive quand elle est décochée', () => {
+      renderStep();
+      expect(submitButton().disabled).toBe(true);
+
+      fireEvent.click(termsCheckbox());
+      expect(submitButton().disabled).toBe(false);
+
+      fireEvent.click(termsCheckbox());
+      expect(submitButton().disabled).toBe(true);
+      expect(backButton().disabled).toBe(false);
+    });
+
+    it('explique sous le bouton pourquoi il est désactivé, tant que la case est décochée', () => {
+      renderStep();
+      const hint = screen.getByText(TERMS_HINT);
+      const hintId = hint.parentElement?.id;
+
+      expect(hintId).toBeTruthy();
+      expect(submitButton().getAttribute('aria-describedby')).toBe(hintId);
+
+      fireEvent.click(termsCheckbox());
+
+      expect(screen.queryByText(TERMS_HINT)).toBeNull();
+      expect(submitButton().getAttribute('aria-describedby')).toBeNull();
+    });
+
+    it('active le bouton et masque l’explication avec la case cochée au retour sur l’étape', () => {
+      renderStep({ initialValues: VALID_VALUES });
+
+      expect(submitButton().disabled).toBe(false);
+      expect(screen.queryByText(TERMS_HINT)).toBeNull();
+    });
+
+    it('n’envoie rien sans la case, même si le formulaire est envoyé autrement que par le bouton', () => {
       const { onSubmit } = renderStep();
       type(passwordInput(), 'pikachu25');
       type(confirmationInput(), 'pikachu25');
 
-      fireEvent.click(submitButton());
+      fireEvent.submit(form());
 
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(screen.getByText('Acceptez les CGU pour continuer.')).toBeDefined();
-      expect(termsCheckbox().getAttribute('aria-invalid')).toBe('true');
-      expect(document.activeElement).toBe(termsCheckbox());
-    });
-
-    it('efface le message de la case dès qu’elle est cochée', () => {
-      renderStep();
-      fireEvent.click(submitButton());
-
-      fireEvent.click(termsCheckbox());
-
-      expect(screen.queryByText('Acceptez les CGU pour continuer.')).toBeNull();
-    });
-
-    it('ne désactive jamais le bouton hors chargement, même case décochée', () => {
-      renderStep({ error: 'Une erreur est survenue. Réessayez dans un instant.' });
-      expect(submitButton().disabled).toBe(false);
-
-      fireEvent.click(submitButton());
-
-      expect(submitButton().disabled).toBe(false);
-      expect(backButton().disabled).toBe(false);
     });
 
     it('passe le bouton en chargement, ignore un nouvel envoi et désactive le retour', () => {

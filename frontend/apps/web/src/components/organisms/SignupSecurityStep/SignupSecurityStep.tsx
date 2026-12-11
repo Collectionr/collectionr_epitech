@@ -3,11 +3,7 @@ import type { ChangeEvent, FormEvent, Ref } from 'react';
 
 import { Button, Checkbox, Text } from '@/components/atoms';
 import { FormField, PasswordField, PasswordStrength, Stepper } from '@/components/molecules';
-import {
-  validateNewPassword,
-  validatePasswordConfirmation,
-  validateTermsAccepted,
-} from '@shared/validation';
+import { validateNewPassword, validatePasswordConfirmation } from '@shared/validation';
 
 import { SIGNUP_STEPS } from '../signupSteps';
 
@@ -24,9 +20,9 @@ export interface SignupSecurityValues {
 /** Propriétés de SignupSecurityStep. */
 export interface SignupSecurityStepProps {
   /**
-   * Appelé par « Créer mon compte », avec des valeurs valides (case cochée). Si la promesse renvoyée
-   * est rejetée, les deux mots de passe sont vidés et le mot de passe reçoit le focus ; le message
-   * vient de `error`.
+   * Appelé par « Créer mon compte », avec des mots de passe valides et la case cochée. Si la
+   * promesse renvoyée est rejetée, les deux mots de passe sont vidés et le mot de passe reçoit le
+   * focus ; le message vient de `error`.
    */
   onSubmit: (values: SignupSecurityValues) => Promise<unknown> | void;
   /** Appelé par « Précédent », avec la saisie en l'état (non validée), pour la retrouver ensuite. */
@@ -44,7 +40,6 @@ export interface SignupSecurityStepProps {
 interface FieldErrors {
   password?: string;
   confirmation?: string;
-  acceptedTerms?: string;
 }
 
 const EMPTY_VALUES: SignupSecurityValues = { password: '', confirmation: '', acceptedTerms: false };
@@ -54,11 +49,12 @@ const EMPTY_VALUES: SignupSecurityValues = { password: '', confirmation: '', acc
 const TERMS_LABEL =
   'J’accepte les conditions générales d’utilisation et la politique de confidentialité.';
 
+const TERMS_HINT = 'Cochez la case des conditions pour créer votre compte.';
+
 function validate(values: SignupSecurityValues): FieldErrors {
   return {
     password: validateNewPassword(values.password),
     confirmation: validatePasswordConfirmation(values.password, values.confirmation),
-    acceptedTerms: validateTermsAccepted(values.acceptedTerms),
   };
 }
 
@@ -67,9 +63,10 @@ function validate(values: SignupSecurityValues): FieldErrors {
  * confirmation, et une case obligatoire pour les CGU et la politique de confidentialité. Le titre
  * « Créer votre compte » est le même qu'à l'étape 1, le Stepper indique l'étape. Elle reçoit l'état
  * de l'envoi et l'erreur par props et n'appelle aucun hook de données. Les mots de passe sont validés
- * à la sortie de leur champ, la case à l'envoi seulement ; à l'envoi, le focus va au premier champ
- * invalide. « Créer mon compte » n'est jamais désactivé hors chargement, pour que l'envoi explique
- * toujours ce qui manque. La validation native du navigateur est coupée (`noValidate`).
+ * à la sortie de leur champ et à l'envoi, où le focus va au premier champ invalide. « Créer mon
+ * compte » reste désactivé tant que la case n'est pas cochée : une phrase visible sous le bouton,
+ * reliée par `aria-describedby`, en donne la raison. La validation native du navigateur est coupée
+ * (`noValidate`).
  */
 export function SignupSecurityStep({
   onSubmit,
@@ -85,8 +82,8 @@ export function SignupSecurityStep({
   const [errors, setErrors] = useState<FieldErrors>({});
   const passwordRef = useRef<HTMLInputElement>(null);
   const confirmationRef = useRef<HTMLInputElement>(null);
-  const termsRef = useRef<HTMLInputElement>(null);
   const termsId = useId();
+  const termsHintId = useId();
 
   function handlePasswordChange(event: ChangeEvent<HTMLInputElement>) {
     const { value } = event.target;
@@ -114,11 +111,7 @@ export function SignupSecurityStep({
   }
 
   function handleTermsChange(event: ChangeEvent<HTMLInputElement>) {
-    const { checked } = event.target;
-    setAcceptedTerms(checked);
-    if (errors.acceptedTerms !== undefined) {
-      setErrors((current) => ({ ...current, acceptedTerms: validateTermsAccepted(checked) }));
-    }
+    setAcceptedTerms(event.target.checked);
   }
 
   function handleBack() {
@@ -127,7 +120,9 @@ export function SignupSecurityStep({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) {
+    // Case décochée : le bouton est désactivé, et le navigateur n'envoie pas le formulaire par
+    // Entrée quand son bouton d'envoi l'est. La garde couvre un envoi déclenché autrement.
+    if (submitting || !acceptedTerms) {
       return;
     }
     const values = { password, confirmation, acceptedTerms };
@@ -139,10 +134,6 @@ export function SignupSecurityStep({
     }
     if (nextErrors.confirmation !== undefined) {
       confirmationRef.current?.focus();
-      return;
-    }
-    if (nextErrors.acceptedTerms !== undefined) {
-      termsRef.current?.focus();
       return;
     }
 
@@ -214,8 +205,6 @@ export function SignupSecurityStep({
           label={TERMS_LABEL}
           required
           checked={acceptedTerms}
-          error={errors.acceptedTerms}
-          ref={termsRef}
           onChange={handleTermsChange}
         />
       </div>
@@ -228,21 +217,32 @@ export function SignupSecurityStep({
             </Text>
           )}
         </div>
-        <div className="flex gap-space-12">
-          <Button type="button" variant="ghost" disabled={submitting} onClick={handleBack}>
-            Précédent
-          </Button>
-          <div className="flex-1">
-            <Button
-              type="submit"
-              variant="primary"
-              fullWidth
-              loading={submitting}
-              loadingLabel="Création…"
-            >
-              Créer mon compte
+        <div className="flex flex-col gap-space-8">
+          <div className="flex gap-space-12">
+            <Button type="button" variant="ghost" disabled={submitting} onClick={handleBack}>
+              Précédent
             </Button>
+            <div className="flex-1">
+              <Button
+                type="submit"
+                variant="primary"
+                fullWidth
+                disabled={!acceptedTerms}
+                aria-describedby={acceptedTerms ? undefined : termsHintId}
+                loading={submitting}
+                loadingLabel="Création…"
+              >
+                Créer mon compte
+              </Button>
+            </div>
           </div>
+          {!acceptedTerms && (
+            <div id={termsHintId}>
+              <Text variant="caption" color="acier-texte">
+                {TERMS_HINT}
+              </Text>
+            </div>
+          )}
         </div>
       </div>
     </form>

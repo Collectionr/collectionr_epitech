@@ -25,7 +25,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Étape vide ; « Créer mon compte » sans saisie montre la validation, CGU comprise, et le focus. */
+/** Étape vide : « Créer mon compte » reste désactivé, la phrase sous le bouton en donne la raison. */
 export const ParDefaut: Story = { name: 'Par défaut' };
 
 /** Création du compte en cours : libellé de chargement, « Précédent » désactivé. */

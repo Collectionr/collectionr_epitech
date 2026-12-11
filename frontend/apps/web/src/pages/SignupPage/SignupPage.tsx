@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
-import { Text } from '@/components/atoms';
-import { SignupIdentityStep, SignupSecurityStep } from '@/components/organisms';
+import { SignupBrandPanel, SignupIdentityStep, SignupSecurityStep } from '@/components/organisms';
 import type {
   SignupIdentityErrors,
   SignupIdentityValues,
@@ -14,7 +13,7 @@ import { useRegister } from '@shared/hooks';
 
 import { createAccountCreatedState } from '@/router/accountCreatedState';
 import { ROUTES } from '@/router/routes';
-import { APP_NAME, TERMS_VERSION } from '@shared/constants';
+import { TERMS_VERSION } from '@shared/constants';
 import { translateAuthError } from '@shared/utils';
 
 /** Étape affichée : 1 « Identité », 2 « Sécurité ». */
@@ -29,12 +28,12 @@ const EMPTY_SECURITY: SignupSecurityValues = {
 };
 
 /**
- * Inscription (UC-01) : AuthLayout et les deux étapes du formulaire, seule page à appeler
- * `useRegister`. Elle garde l'étape affichée et la saisie des deux étapes, qui se retrouve à chaque
- * retour. Au changement d'étape, le focus va au titre de la nouvelle étape, sauf au retour sur une
- * erreur du back (pseudo ou e-mail déjà pris) : l'étape 1 place alors le focus sur le champ concerné.
- * Le back n'ouvre pas de session : après la création du compte, la page envoie vers la connexion,
- * avec l'e-mail à préremplir et le message « Compte créé ».
+ * Inscription (UC-01) : AuthLayout, l'argumentaire de l'inscription côté marque et les deux étapes
+ * du formulaire ; seule page à appeler `useRegister`. Elle garde l'étape affichée et la saisie des
+ * deux étapes, qui se retrouve à chaque retour. Au changement d'étape, le focus va au titre de la
+ * nouvelle étape, sauf au retour sur une erreur du back (pseudo ou e-mail déjà pris) : l'étape 1
+ * place alors le focus sur le champ concerné. Le back n'ouvre pas de session : après la création du
+ * compte, la page envoie vers la connexion, avec l'e-mail à préremplir et le message « Compte créé ».
  */
 export function SignupPage() {
   useDocumentTitle('Inscription');
@@ -103,11 +102,7 @@ export function SignupPage() {
 
   return (
     <AuthLayout
-      brandPanel={
-        <Text as="p" variant="h1">
-          {APP_NAME}
-        </Text>
-      }
+      brandPanel={<SignupBrandPanel />}
       formPanel={
         step === 1 ? (
           <SignupIdentityStep
