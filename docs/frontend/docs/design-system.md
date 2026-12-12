@@ -1,5 +1,5 @@
 > **Maintenu par :** François Dubois (PO / Frontend Lead)
-> **Dernière mise à jour :** 2026-11-19
+> **Dernière mise à jour :** 2026-12-11
 > **Audience :** Toute l’équipe, en particulier les nouveaux contributeurs
 
 # Design system — Collectionr, thème Écrin
@@ -77,7 +77,9 @@ Data-Mono sert aux prix, grades, quantités, identifiants et timestamps. Le web 
 - Sidebar utilise `sizing.sidebar` (220 px), exposé par la classe `w-sidebar`.
 - Topbar centre SearchBar jusqu’à `sizing['topbar-search']` (548 px). Sous le seuil `desktop`, la recherche passe sur une seconde ligne.
 - Colonne formulaire : `sizing.form` = 480 px (`max-w-form`), largeur maximale de la colonne formulaire d'AuthLayout. Valeur provisoire (décision PO du 21/11), à confirmer dans Figma. Le preset génère aussi les largeurs maximales depuis `sizing`.
+- Modal : `sizing['modal-sm']` = 400 px et `sizing['modal-md']` = 560 px (`max-w-modal-sm`, `max-w-modal-md`), largeurs maximales des deux tailles du Modal (COLLR-703, valeurs validées par le PO). Sous ces largeurs, le Modal suit la fenêtre.
 - Disabled : `opacity.disabled` = 0,4.
+- Fond assombri d'une modale : `opacity.scrim` = 0,7, appliqué à Écrin (`backdrop:bg-ecrin/scrim` sur le `::backdrop` du `<dialog>`). Valeur validée par le PO (COLLR-703).
 - Seuil desktop : `breakpoints.desktop` = 1280 px. Les variantes display/h1 basculent automatiquement à ce seuil.
 
 ## Mouvement et focus
@@ -89,7 +91,7 @@ Data-Mono sert aux prix, grades, quantités, identifiants et timestamps. Le web 
 | signature | 320 ms | Entrée de réticule, logo |
 | sequence | 400 ms | Balayage multi-cibles |
 
-Easing unique : `motion.easing` est le tuple `[0.2, 0, 0, 1]`. Le preset le convertit en `cubic-bezier(0.2,0,0,1)` ; Reanimated utilise `Easing.bezier(...motion.easing)`. Aucun ressort, rebond, scale de pression, spinner ou shimmer générique. Les animations génériques de Tailwind sont retirées ; seul `animate-fade-in` (web, durée `snap`) est ajouté, pour l'apparition d'un élément sans transition possible, comme Badge.
+Easing unique : `motion.easing` est le tuple `[0.2, 0, 0, 1]`. Le preset le convertit en `cubic-bezier(0.2,0,0,1)` ; Reanimated utilise `Easing.bezier(...motion.easing)`. Aucun ressort, rebond, scale de pression, spinner ou shimmer générique. Les animations génériques de Tailwind sont retirées. Trois animations web sont ajoutées : `animate-fade-in` (durée `snap`), pour l'apparition d'un élément sans transition possible, comme Badge ou le fond du Modal ; `animate-modal-in` (durée `snap`), fondu et montée de `space-8` à l'entrée du Modal ; `animate-fade-out` (durée `instant`), fondu de sortie maintenu jusqu'à la fermeture du Modal.
 
 Sur le web, les durées utilisent des variables CSS mises à zéro dans `prefers-reduced-motion: reduce`. Une animation CSS spécifique doit également utiliser `var(--duration-...)`. Sur mobile, le preset produit les surcharges de durée à zéro pour les classes de transition et de durée, via la même media query reconnue par NativeWind (AccessibilityInfo).
 
@@ -125,7 +127,7 @@ Format : `X,XX EUR`, virgule décimale, espace pour les milliers, `EUR` après l
 
 ## Commandes et démonstrations
 
-Depuis `frontend/` : `npm run storybook` pour les exemples sous **Fondations / Tokens** et les composants sous **Atoms** (Text, Surface, Icon, Avatar, Button, Badge, ProgressBar, Counter, Input, Label, Checkbox), **Molecules** (NavItem, FormField, PasswordField, PasswordStrength, SearchBar, Stepper), **Organisms** (Sidebar, Topbar, LoginForm) et **Templates** (AuthLayout), `npm run build-storybook` pour leur compilation.
+Depuis `frontend/` : `npm run storybook` pour les exemples sous **Fondations / Tokens** et les composants sous **Atoms** (Text, Surface, Icon, Avatar, Button, Badge, ProgressBar, Counter, Input, Label, Checkbox), **Molecules** (NavItem, FormField, PasswordField, PasswordStrength, SearchBar, Stepper), **Organisms** (Sidebar, Topbar, LoginForm, Modal) et **Templates** (AuthLayout), `npm run build-storybook` pour leur compilation.
 
 Mobile : renseigner `EXPO_PUBLIC_TOKENS_PREVIEW=true` dans `apps/mobile/.env` et lancer `npm run dev:mobile`. Redémarrer Metro et recharger l’application après modification de cette variable. La démonstration est désactivée par défaut et exclue des exports de production, même si la variable vaut `true`. Revenir à `false` pour retrouver l’application habituelle.
 

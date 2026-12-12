@@ -1,4 +1,4 @@
-import type { MouseEvent, MouseEventHandler, ReactNode } from 'react';
+import type { MouseEvent, MouseEventHandler, ReactNode, Ref } from 'react';
 
 /** Variantes de Button (planche 08.1, §05.1). */
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -24,6 +24,8 @@ interface ButtonBaseProps {
   icon?: ReactNode;
   /** Appelé au clic, sauf pendant le chargement. */
   onClick?: MouseEventHandler<HTMLButtonElement>;
+  /** Référence vers le `<button>` rendu, pour y placer le focus (focus initial d'un Modal…). */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 /** Le libellé de chargement est obligatoire dès que le bouton peut charger. */
@@ -92,6 +94,7 @@ export function Button({
   'aria-describedby': ariaDescribedBy,
   icon,
   onClick,
+  ref,
   loading = false,
   loadingLabel,
 }: ButtonProps) {
@@ -117,6 +120,7 @@ export function Button({
 
   return (
     <button
+      ref={ref}
       type={type}
       className={className}
       disabled={disabled}
