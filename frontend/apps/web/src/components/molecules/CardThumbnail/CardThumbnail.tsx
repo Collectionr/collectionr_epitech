@@ -40,8 +40,9 @@ const RETRY_CLASSES = `${OVERLAY_CLASSES} transition-colors duration-instant hov
 /**
  * Vignette d'une carte TCG (planche 08.1 §05.8) : format physique, image française de préférence.
  * Pendant le chargement, un fond plein bordé d'un liséré ; une fois chargée, l'image s'affiche nette.
- * Si elle ne charge pas, un glyphe ✕ et « Réessayer » relancent le chargement. Aucune animation
- * propre : le survol éventuel est porté par le parent.
+ * Si elle ne charge pas, un glyphe ✕ et « Réessayer » relancent le chargement, sans transmettre le
+ * clic au conteneur (option de suggestion). Aucune animation propre : le survol éventuel est porté
+ * par le parent.
  */
 export function CardThumbnail({ card, set, sizes = '100vw', compact = false }: CardThumbnailProps) {
   const [state, setState] = useState<LoadState>('loading');
@@ -91,7 +92,11 @@ export function CardThumbnail({ card, set, sizes = '100vw', compact = false }: C
           type="button"
           className={RETRY_CLASSES}
           aria-label={`Réessayer le chargement de l’image : ${alt}`}
-          onClick={retry}
+          onClick={(event) => {
+            // Dans une suggestion de recherche, le clic ne doit pas aussi choisir la carte.
+            event.stopPropagation();
+            retry();
+          }}
         >
           <Icon name="x" size="sm" />
           {!compact && (

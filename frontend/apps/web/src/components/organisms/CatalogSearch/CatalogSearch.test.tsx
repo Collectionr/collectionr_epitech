@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MOCK_CATALOGUE } from '@/mocks/data/catalogue';
@@ -231,6 +231,27 @@ describe('CatalogSearch', () => {
     const { input } = renderSearch(FOUND, 'drac', true);
 
     expect(document.activeElement).toBe(input);
+  });
+
+  it('relance l’image d’une suggestion sans la choisir, liste ouverte et focus gardé', () => {
+    const { input, onSelect } = renderSearch(FOUND);
+    act(() => input.focus());
+    const listbox = screen.getByRole('listbox', { name: 'Suggestions de cartes' });
+    const first = within(listbox).getAllByRole('option')[0] as HTMLElement;
+    const failedImage = within(first).getByRole('img');
+    fireEvent.error(failedImage);
+    const retry = within(first).getByRole('button', { name: /^Réessayer le chargement/ });
+
+    const pressed = fireEvent.mouseDown(retry);
+    fireEvent.click(retry);
+
+    expect(pressed).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('listbox', { name: 'Suggestions de cartes' })).toBe(listbox);
+    expect(document.activeElement).toBe(input);
+    const reloaded = within(first).getByRole('img');
+    expect(reloaded).not.toBe(failedImage);
+    expect(within(first).queryByRole('button')).toBeNull();
   });
 
   it('active une suggestion au survol, et garde le focus dans le champ au clic', () => {
