@@ -106,6 +106,24 @@ describe('LoginForm', () => {
     });
   });
 
+  describe('e-mail prérempli', () => {
+    it('affiche l’adresse reçue, sans message d’erreur', () => {
+      renderForm({ initialEmail: 'ash@exemple.fr' });
+
+      expect(emailInput().value).toBe('ash@exemple.fr');
+      expect(emailInput().getAttribute('aria-invalid')).toBeNull();
+    });
+
+    it('envoie l’adresse préremplie avec le mot de passe saisi', () => {
+      const { onSubmit } = renderForm({ initialEmail: 'ash@exemple.fr' });
+
+      type(passwordInput(), 'pikachu25');
+      fireEvent.click(submitButton());
+
+      expect(onSubmit).toHaveBeenCalledWith({ email: 'ash@exemple.fr', password: 'pikachu25' });
+    });
+  });
+
   describe('validation', () => {
     it('valide chaque champ à sa sortie', () => {
       renderForm();

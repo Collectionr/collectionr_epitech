@@ -1,3 +1,5 @@
+import { render, screen } from '@testing-library/react';
+import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
@@ -119,5 +121,37 @@ describe('Text', () => {
     const html = renderToStaticMarkup(<Text variant="body">Court</Text>);
 
     expect(html).not.toContain('truncate');
+  });
+
+  it('transmet la ref à l’élément rendu, focalisable par programme avec tabIndex -1', () => {
+    const ref = createRef<HTMLElement>();
+    render(
+      <Text variant="h2" as="h1" ref={ref} tabIndex={-1}>
+        Créer votre compte
+      </Text>,
+    );
+    const heading = screen.getByRole('heading', { level: 1, name: 'Créer votre compte' });
+
+    expect(ref.current).toBe(heading);
+    expect(heading.getAttribute('tabindex')).toBe('-1');
+    ref.current?.focus();
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it('ne rend pas le texte focalisable par défaut', () => {
+    const html = renderToStaticMarkup(<Text variant="h1">Titre</Text>);
+
+    expect(html).not.toContain('tabindex');
+  });
+
+  it('refuse un tabIndex autre que -1 au niveau du typage', () => {
+    const element = (
+      // @ts-expect-error Un texte ne doit jamais entrer dans l'ordre de tabulation.
+      <Text variant="h1" tabIndex={0}>
+        Titre
+      </Text>
+    );
+
+    expect(element).toBeDefined();
   });
 });

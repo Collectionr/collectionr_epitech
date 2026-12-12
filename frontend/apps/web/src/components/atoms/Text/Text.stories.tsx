@@ -1,7 +1,10 @@
+import { useRef } from 'react';
+
 import type { Meta, StoryObj } from '@storybook/react-vite';
 
 import { fontWeights } from '@shared/tokens';
 
+import { Button } from '../Button';
 import { Text } from './Text';
 import type { TextVariant, TextWeight } from './Text';
 
@@ -121,4 +124,29 @@ export const Troncature: Story = {
       </div>
     </div>
   ),
+};
+
+/** Titre focalisable par programme (`tabIndex={-1}`), hors de l'ordre de tabulation. */
+function FocusDemo() {
+  const titleRef = useRef<HTMLElement>(null);
+
+  return (
+    <div className="space-y-space-16">
+      <Text variant="h2" as="h1" ref={titleRef} tabIndex={-1}>
+        Créer votre compte
+      </Text>
+      <Button variant="secondary" onClick={() => titleRef.current?.focus()}>
+        Placer le focus sur le titre
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Focus placé sur un titre au changement d'étape d'un formulaire : le lecteur d'écran annonce le
+ * titre. Au clavier (Entrée sur le bouton), le contour de focus global apparaît ; Tab ne s'y arrête pas.
+ */
+export const FocusParProgramme: Story = {
+  name: 'Focus par programme',
+  render: () => <FocusDemo />,
 };

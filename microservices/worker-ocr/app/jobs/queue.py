@@ -1,84 +1,152 @@
+from dataclasses import dataclass
+
 from redis import Redis
-from redis.client import NEVER_DECODE
+from redis.exceptions import ResponseError
 
-from app.jobs.keys import PENDING_QUEUE_KEY, PROCESSING_QUEUE_KEY
+from app.jobs.contract import PAYLOAD_FIELD
 from app.jobs.models import Job
-from app.jobs.replies import as_bytes, as_int
+from app.jobs.replies import (
+    StreamEntry,
+    as_claimed_entries,
+    as_int,
+    as_read_entries,
+)
+
+# Reads of the jobs left unacknowledged go through them by pages of this size.
+RECOVERY_PAGE_SIZE = 10
+
+_PAYLOAD_FIELD = PAYLOAD_FIELD.encode()
+# Start of a stream, and the id a consumer uses to read what nobody took yet.
+_FIRST_ID = "0"
+_NEW_ENTRIES = ">"
+_GROUP_EXISTS_PREFIX = "BUSYGROUP"
 
 
-def _raw_command(client: Redis, *args: str | int | bytes) -> object:
-    """Runs a Redis command and returns its reply undecoded.
+@dataclass(frozen=True)
+class Delivery:
+    """A job handed to this worker and not acknowledged yet."""
 
-    Messages are read as raw bytes, even on a client that decodes its replies:
-    decoding a message that is not UTF-8 would fail inside the Redis command, before
-    the worker can drop it, and every following read would fail on it again.
-    JobConsumer decodes them itself, and acknowledges an unreadable one with its exact
-    bytes (the typed `lrem` only accepts text, hence LREM through here too).
-    """
-    # redis-py leaves execute_command unannotated; the reply is narrowed by the caller.
-    return client.execute_command(*args, **{NEVER_DECODE: True})  # type: ignore[no-untyped-call]
+    entry_id: bytes
+    # The JSON message, undecoded. None when the entry has no `payload` field, or was
+    # deleted from the stream before being acknowledged.
+    payload: bytes | None
 
 
 class JobQueue:
-    """FIFO queue of OCR jobs on a Redis list (reliable queue pattern).
+    """Queue of OCR jobs on a Redis Stream read through a consumer group (contract §3).
 
-    The producer pushes at the head, the worker takes from the tail: first in, first
-    out. Taking a job moves it to a processing list in the same atomic command, so a
-    job still exists in Redis if the worker dies while processing it.
-
-    The processing list is shared: `requeue_interrupted` assumes a single worker.
+    The backend appends, the workers take the oldest entry first. A job taken by a
+    worker stays "pending" in Redis until that worker acknowledges it: if the worker
+    dies meanwhile, the job is not lost and can be taken over. The group hands each
+    job to a single worker, so several workers can share the stream.
     """
 
-    def __init__(self, client: Redis) -> None:
+    def __init__(
+        self, client: Redis, *, stream: str, group: str, consumer: str
+    ) -> None:
         self._client = client
+        self._stream = stream
+        self._group = group
+        self._consumer = consumer
+
+    def ensure_group(self) -> None:
+        """Creates the consumer group, and the stream, if they do not exist yet.
+
+        The group starts at the beginning of the stream: jobs queued before the very
+        first worker started are not skipped.
+        """
+        try:
+            self._client.xgroup_create(
+                self._stream, self._group, id=_FIRST_ID, mkstream=True
+            )
+        except ResponseError as error:
+            if not str(error).startswith(_GROUP_EXISTS_PREFIX):
+                raise
 
     def enqueue(self, job: Job) -> None:
-        """Producer side: adds a job at the end of the queue."""
-        self._client.lpush(PENDING_QUEUE_KEY, job.model_dump_json())
+        """Producer side (the backend, the test script): appends a job."""
+        self._client.xadd(self._stream, {PAYLOAD_FIELD: job.model_dump_json()})
 
-    def claim(self, timeout: int) -> bytes | None:
-        """Takes the oldest job, waiting up to `timeout` seconds. None if none came.
+    def claim(self, timeout: int) -> Delivery | None:
+        """Takes the oldest job nobody took yet, waiting up to `timeout` seconds."""
+        return self._claim_new(block_milliseconds=timeout * 1000)
 
-        The message is returned as stored, undecoded.
-        """
-        return as_bytes(
-            _raw_command(
-                self._client,
-                "BLMOVE",
-                PENDING_QUEUE_KEY,
-                PROCESSING_QUEUE_KEY,
-                "RIGHT",
-                "LEFT",
-                timeout,
+    def _claim_new(self, block_milliseconds: int | None) -> Delivery | None:
+        # None does not wait at all; 0 would wait forever.
+        entries = as_read_entries(
+            self._client.xreadgroup(
+                self._group,
+                self._consumer,
+                {self._stream: _NEW_ENTRIES},
+                count=1,
+                block=block_milliseconds,
             )
         )
+        return _delivery(entries[0]) if entries else None
 
-    def ack(self, message: bytes) -> None:
-        """Forgets a claimed job once it is over (`message` as `claim` returned it)."""
-        _raw_command(self._client, "LREM", PROCESSING_QUEUE_KEY, 1, message)
+    def claim_unfinished(self) -> list[Delivery]:
+        """Jobs this worker took and never acknowledged: it stopped in the middle.
 
-    def requeue_interrupted(self) -> int:
-        """Puts the jobs a previous run left unfinished back in front of the queue.
-
-        Returns how many jobs were put back. Their order is kept.
+        Oldest first. Only finds them if the worker kept its consumer name.
         """
-        count = 0
-        # Most recently claimed first: the oldest one ends up at the very tail.
-        while (
-            as_bytes(
-                _raw_command(
-                    self._client,
-                    "LMOVE",
-                    PROCESSING_QUEUE_KEY,
-                    PENDING_QUEUE_KEY,
-                    "LEFT",
-                    "RIGHT",
+        deliveries: list[Delivery] = []
+        start = _FIRST_ID
+        while True:
+            # With an explicit id, XREADGROUP lists this consumer's own pending
+            # entries after it, instead of taking new ones.
+            page = as_read_entries(
+                self._client.xreadgroup(
+                    self._group,
+                    self._consumer,
+                    {self._stream: start},
+                    count=RECOVERY_PAGE_SIZE,
                 )
             )
-            is not None
-        ):
-            count += 1
-        return count
+            if not page:
+                return deliveries
+            deliveries.extend(_delivery(entry) for entry in page)
+            start = page[-1][0].decode("ascii")
 
-    def pending_count(self) -> int:
-        return as_int(self._client.llen(PENDING_QUEUE_KEY))
+    def claim_abandoned(self, min_idle: int) -> list[Delivery]:
+        """Takes over jobs left unacknowledged for `min_idle` seconds by any worker.
+
+        Their worker is considered dead. At most one page per call: the next call
+        continues with the following ones.
+        """
+        return [
+            _delivery(entry)
+            for entry in as_claimed_entries(
+                self._client.xautoclaim(
+                    self._stream,
+                    self._group,
+                    self._consumer,
+                    min_idle_time=min_idle * 1000,
+                    start_id=_FIRST_ID,
+                    count=RECOVERY_PAGE_SIZE,
+                )
+            )
+        ]
+
+    def ack(self, delivery: Delivery) -> None:
+        """Tells Redis the job is over: it is not delivered again and leaves the stream.
+
+        A stream keeps an acknowledged entry: without the removal, the jobs stream
+        would grow forever. Both in one transaction, so that no acknowledged entry is
+        left behind. Removing is right as long as a single group reads the stream.
+        """
+        with self._client.pipeline(transaction=True) as transaction:
+            transaction.xack(self._stream, self._group, delivery.entry_id)
+            transaction.xdel(self._stream, delivery.entry_id)
+            transaction.execute()
+
+    def unacknowledged_count(self) -> int:
+        """Jobs taken by a worker of the group and not acknowledged yet."""
+        summary = self._client.xpending(self._stream, self._group)
+        if not isinstance(summary, dict):
+            raise TypeError("Unexpected Redis reply: a pending summary was expected")
+        return as_int(summary.get("pending"))
+
+
+def _delivery(entry: StreamEntry) -> Delivery:
+    entry_id, fields = entry
+    return Delivery(entry_id, None if fields is None else fields.get(_PAYLOAD_FIELD))

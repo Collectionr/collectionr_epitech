@@ -9,6 +9,8 @@ on:
     paths:
       - 'microservices/worker-ocr/**'
       - '.github/workflows/worker-ocr-ci.yaml'
+      # Les exemples du contrat servent de jeux d'essai aux tests du worker.
+      - 'docs/AI/workflow/exemples-contrat-ocr/**'
 
 permissions:
   contents: read

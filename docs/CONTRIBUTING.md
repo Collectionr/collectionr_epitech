@@ -115,7 +115,7 @@ pas dans la CI.
 | `backend/` | `backend-ci.yaml` | `npm run format:check` · `npm run lint` · `npm run build` · `npm run test:cov` · `npm run test:e2e` | 70 % (`jest.config.js`) |
 | `frontend/` | `frontend-ci.yaml` | `npm run format:check` · `npm run lint` · `npm run typecheck` · `npm run test:cov` · `npm run build` | 40 % lignes et branches (`vitest.config.ts`, `apps/mobile/jest.config.js`) |
 | `microservices/tcg/` | `worker-tcg-ci.yaml` | `ruff check .` · `ruff format --check .` · `mypy` · `pytest --cov` | 50 % (`pyproject.toml`) |
-| `microservices/worker-ocr/` | `worker-ocr-ci.yaml` | `ruff check .` · `ruff format --check .` · `mypy` · `pytest --cov` | 50 % (`pyproject.toml`) |
+| `microservices/worker-ocr/`, `docs/AI/workflow/exemples-contrat-ocr/` (jeux d'essai de ses tests) | `worker-ocr-ci.yaml` | `ruff check .` · `ruff format --check .` · `mypy` · `pytest --cov` | 50 % (`pyproject.toml`) |
 | `devops/`, `docs/`, racine | `security-ci.yaml` (scan global) | Depuis la racine : `for f in devops/scripts/*.sh; do bash -n "$f" || echo "ERREUR $f"; done` | — |
 
 Les commandes se lancent depuis le dossier du domaine (sauf `devops/`). Détails : [`backend/README.md`](../backend/README.md),

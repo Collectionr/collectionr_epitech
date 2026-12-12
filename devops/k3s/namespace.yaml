@@ -6,4 +6,10 @@ metadata:
     app.kubernetes.io/name: collectionr
     app.kubernetes.io/part-of: collectionr
     app.kubernetes.io/managed-by: kubectl
-    
+    # Pod Security (baseline S01) : "enforce: baseline" REFUSE tout Pod dangereux (privilégié, hostPath,
+    # hostNetwork, droits Linux ajoutés...). "warn: restricted" AVERTIT au kubectl apply de ce qui pourrait
+    # être encore durci, sans rien bloquer.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest

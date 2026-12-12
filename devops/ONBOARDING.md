@@ -33,7 +33,7 @@ Estimations pour une **première installation**, avec une connexion correcte (la
 
 - `setup-*.sh` : installe K3s, **une fois** par poste.
 - `deploy.sh` : lance les services dans le cluster (complet ou `--light`).
-- `dev.sh` : ouvre 2 tunnels vers les bases, **seulement pour coder**.
+- `dev.sh` : ouvre 3 tunnels vers les bases, **seulement pour coder**.
 
 ---
 
@@ -511,6 +511,7 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `namespaces "development" not found` | Namespace pas encore créé | `kubectl apply -f devops/k3s/namespace.yaml` | §3.1 |
 | `deploy.sh` : « Secrets manquants » | Secrets pas créés sur ce poste | Commandes de la section « Secrets » du README | §3.1 |
 | `deploy.sh` refuse de tourner (contexte `k3d-*`) | Mauvais cluster visé | Arrête k3d, reviens sur K3s | §4 |
+| `Warning: would violate PodSecurity "restricted:latest"` sur **`postgresql`** au déploiement | Avertissement attendu : PostgreSQL garde ses droits de démarrage (écart justifié de la baseline sécurité). Ce n'est **pas** une erreur (`statefulset.apps/postgresql configured`) | **Rien à faire.** Si un **autre** service apparaît dans ce warning, préviens le DevOps | [README](./README.md#sécurité-des-pods) |
 | `no context exists with the name: "collectionr"` | Poste installé avant décembre 2026 : ton contexte s'appelle encore `default` | `kubectl config rename-context default collectionr` | §2 |
 | `no context exists with the name: "k3d-…"` | L'ancien script d'installation (avant décembre 2026) a remplacé ton kubeconfig | `k3d kubeconfig merge --all --kubeconfig-merge-default` | §2 |
 | `ErrImagePull` / `ImagePullBackOff` | Image absente du cluster | Tag `:dev` (pas `:latest`) + import | §3.2 |
@@ -520,7 +521,7 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `Cannot find module 'pino-pretty'` | `NODE_ENV` n'est pas `production` dans le conteneur | Vérifie `NODE_ENV=production` dans le manifest | DevOps |
 | `Can't reach database server at localhost:5432` (Prisma) | Tunnel PostgreSQL fermé | Rouvre le tunnel (terminal 1 des migrations, ou `dev.sh`) | §3.4 · §6 |
 | `address already in use` (port-forward) | Un autre tunnel utilise déjà ce port | Ferme l'autre terminal (un seul tunnel par port) | §6 |
-| `dev.sh` : « Un tunnel n'a pas démarré » | Port 5432 ou 6379 déjà pris | Arrête ton PostgreSQL/Redis local ou l'autre `dev.sh` | §6 |
+| `dev.sh` : « Un tunnel n'a pas démarré » | Port 5432, 6379 ou 6380 déjà pris | Arrête ton PostgreSQL/Redis local ou l'autre `dev.sh` | §6 |
 | `/health` → `degraded` | Une dépendance (souvent Redis) ne répond pas | Vérifier `dev.sh` (T1) et `REDIS_URL` | §6 |
 | `NOAUTH Authentication required` | Mauvais mot de passe dans `REDIS_URL` | Recopier depuis le Secret | §6 étape 3 |
 | `JWT_SECRET looks like a placeholder` | Valeur d'exemple de `.env.example` | Générer une clé | §6 étape 3 |

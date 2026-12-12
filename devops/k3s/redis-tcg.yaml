@@ -1,3 +1,17 @@
+# Identité propre du Redis TCG dans le cluster (S06 §3.2), sans aucun droit :
+# il n'appelle pas l'API Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: redis-tcg
+  namespace: development
+  labels:
+    app.kubernetes.io/name: redis-tcg
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: queue
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -39,14 +53,40 @@ spec:
         app.kubernetes.io/part-of: collectionr
         app.kubernetes.io/component: queue
     spec:
+      serviceAccountName: redis-tcg
+      # Redis n'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        # L'image est prévue pour démarrer directement avec son utilisateur "redis" (uid 999, gid 1000) :
+        # son entrypoint ne fait son chown que s'il démarre en root.
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        # /data (volume persistant) reste accessible en écriture.
+        fsGroup: 1000
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: redis:7.4-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Aucun droit Linux supplémentaire (port 6379 > 1024).
+            capabilities:
+              drop: ["ALL"]
           args:
             - "--requirepass"
             - "$(REDIS_PASSWORD)"
             - "--appendonly"
             - "yes"
+            # File d'attente : plafond mémoire sous la limite Kubernetes (256 Mi), avec de la marge pour la
+            # réécriture de l'AOF. Une fois plein, Redis REFUSE les nouvelles écritures (erreur OOM) au lieu
+            # d'effacer des jobs (noeviction) ou d'être arrêté brutalement par Kubernetes (OOMKilled).
+            - "--maxmemory"
+            - "200mb"
+            - "--maxmemory-policy"
+            - "noeviction"
           env:
             - name: REDIS_PASSWORD
               valueFrom:

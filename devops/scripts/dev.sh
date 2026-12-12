@@ -2,9 +2,10 @@
 # =============================================================================
 # dev.sh — Mode code (devs Front + Back)
 #
-# Ouvre 2 tunnels vers les bases du cluster K3s local :
+# Ouvre 3 tunnels vers les bases du cluster K3s local :
 #   - PostgreSQL  -> localhost:5432
 #   - Redis OCR   -> localhost:6379
+#   - Redis TCG   -> localhost:6380 (6379 est déjà pris par Redis OCR)
 #
 # Front et Back tournent ensuite avec npm sur la machine (rechargement auto),
 # avec un .env qui pointe sur localhost.
@@ -21,7 +22,7 @@ set -u
 NAMESPACE="development"
 
 # Format : "service:port_local:port_distant"
-TUNNELS="postgresql:5432:5432 redis-ocr:6379:6379"
+TUNNELS="postgresql:5432:5432 redis-ocr:6379:6379 redis-tcg:6380:6379"
 
 PIDS=""
 
@@ -42,6 +43,7 @@ dev.sh — ouvre les tunnels du mode code.
 
   PostgreSQL  -> localhost:5432
   Redis OCR   -> localhost:6379
+  Redis TCG   -> localhost:6380
 
 Usage :
   ./devops/scripts/dev.sh          ouvre les tunnels (Ctrl+C pour fermer)
@@ -130,7 +132,7 @@ sleep 2
 for pid in $PIDS; do
   if ! kill -0 "$pid" 2>/dev/null; then
     erreur "Un tunnel n'a pas démarré."
-    echo "  -> Un port est peut-être déjà pris (5432 ou 6379)."
+    echo "  -> Un port est peut-être déjà pris (5432, 6379 ou 6380)."
     echo "     Un PostgreSQL ou un Redis installé sur ta machine ? Un autre dev.sh ouvert ?"
     fermer_tunnels
     exit 1
@@ -141,6 +143,7 @@ echo
 ok "Tunnels ouverts :"
 echo "   PostgreSQL  -> localhost:5432"
 echo "   Redis OCR   -> localhost:6379"
+echo "   Redis TCG   -> localhost:6380"
 echo
 info "Garde ce terminal ouvert. Ctrl+C pour tout fermer."
 

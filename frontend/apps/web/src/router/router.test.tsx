@@ -46,7 +46,6 @@ function renderAt(path: string, { connected }: { connected: boolean }) {
 describe('routes de l’application', () => {
   it.each([
     [ROUTES.login, 'Connexion', false],
-    [ROUTES.signup, 'Inscription', false],
     [ROUTES.forgotPassword, 'Mot de passe oublié', false],
     [ROUTES.dashboard, 'Dashboard', true],
     [ROUTES.collections, 'Ma Collection', true],
@@ -82,6 +81,15 @@ describe('routes de l’application', () => {
     expect(screen.getByRole('main').contains(title)).toBe(true);
     expect(screen.queryByRole('banner')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Navigation principale' })).toBeNull();
+  });
+
+  it('affiche l’inscription avec le titre du formulaire et l’onglet « Inscription »', async () => {
+    renderAt(ROUTES.signup, { connected: false });
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Créer votre compte' }),
+    ).toBeDefined();
+    await waitFor(() => expect(document.title).toBe('Inscription · Collectionr'));
   });
 
   it('ramène au Dashboard depuis la page 404', async () => {
