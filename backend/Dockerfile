@@ -32,6 +32,34 @@ COPY src ./src
 RUN npm run build
 
 # ---------------------------------------------------------------------------
+# Stage 2b — tools: migrations and seed (COLLR-921)
+# Built on top of `build` because the seed needs prisma/, the sources and ts-node
+# (a devDependency), none of which are in the runtime image.
+# Placed before `runtime` so that `docker build` (no --target) still produces the runtime image.
+#
+#   docker build --target tools -t collectionr-backend-tools:dev backend/
+#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools:dev                      # migrate deploy (default)
+#   docker run --rm -e DATABASE_URL=... collectionr-backend-tools:dev npm run prisma:seed  # seed
+#
+# SEED_DEMO_DATA=true|false controls the demo accounts (see backend/README.md).
+# ---------------------------------------------------------------------------
+FROM build AS tools
+
+# bookworm-slim ships without openssl: Prisma cannot detect the libssl version and warns on every run.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+# With openssl present Prisma targets debian-openssl-3.0.x, whose engine is not in node_modules yet.
+# Fetch it now (as root) so the non-root user never needs to download or write anything at run time.
+RUN npx prisma --version
+
+# Files are root-owned and world-readable; the tools only read them, so no chown of node_modules is needed.
+USER node
+
+CMD ["npx", "prisma", "migrate", "deploy"]
+
+# ---------------------------------------------------------------------------
 # Stage 3 — production dependencies only
 # ---------------------------------------------------------------------------
 FROM node:${NODE_VERSION}-bookworm-slim AS prod-deps
