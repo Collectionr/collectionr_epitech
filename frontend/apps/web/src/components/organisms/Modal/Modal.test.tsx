@@ -1,7 +1,7 @@
 import { StrictMode, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { FormField } from '@/components/molecules';
@@ -729,8 +729,9 @@ describe('Modal : StrictMode', () => {
     expect(root.style.overflow).toBe('hidden');
 
     openFromTrigger();
-    fireEvent.click(screen.getAllByRole('button', { name: 'Fermer' })[1]);
-    expect(document.querySelectorAll('dialog')[1]?.open).toBe(false);
+    const renameDialog = screen.getByRole('dialog', { name: TITLE });
+    fireEvent.click(within(renameDialog).getByRole('button', { name: 'Fermer' }));
+    expect(renameDialog.hasAttribute('open')).toBe(false);
     expect(root.style.overflow).toBe('hidden');
 
     rerender(
