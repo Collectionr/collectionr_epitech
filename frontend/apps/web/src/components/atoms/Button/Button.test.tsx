@@ -310,20 +310,6 @@ describe('Button (interactions)', () => {
     expect(onClick).not.toHaveBeenCalled();
   });
 
-  it('transmet la ref au button natif, qui peut prendre le focus', () => {
-    const ref = createRef<HTMLButtonElement>();
-    const button = render(
-      <Button variant="ghost" ref={ref}>
-        Annuler
-      </Button>,
-    );
-
-    expect(ref.current).toBe(button);
-    act(() => ref.current?.focus());
-
-    expect(document.activeElement).toBe(button);
-  });
-
   it('reçoit le focus clavier', () => {
     const button = render(<Button variant="ghost">Voir</Button>);
 
@@ -331,5 +317,34 @@ describe('Button (interactions)', () => {
 
     expect(document.activeElement).toBe(button);
     expect(button.tabIndex).toBe(0);
+  });
+
+  it('expose l’état d’un panneau ouvert et fermé par le bouton', () => {
+    const button = render(
+      <Button variant="ghost" aria-expanded={false} aria-controls="menu">
+        Menu
+      </Button>,
+    );
+
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(button.getAttribute('aria-controls')).toBe('menu');
+  });
+
+  it('n’ajoute aucun attribut de panneau par défaut', () => {
+    const button = render(<Button variant="ghost">Voir</Button>);
+
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
+    expect(button.hasAttribute('aria-controls')).toBe(false);
+  });
+
+  it('transmet la référence au button natif', () => {
+    const ref = createRef<HTMLButtonElement>();
+    const button = render(
+      <Button variant="ghost" ref={ref}>
+        Menu
+      </Button>,
+    );
+
+    expect(ref.current).toBe(button);
   });
 });

@@ -24,7 +24,11 @@ interface ButtonBaseProps {
   icon?: ReactNode;
   /** Appelé au clic, sauf pendant le chargement. */
   onClick?: MouseEventHandler<HTMLButtonElement>;
-  /** Référence vers le `<button>` rendu, pour y placer le focus (focus initial d'un Modal…). */
+  /** Bouton qui ouvre et ferme un panneau : indique s'il est ouvert. */
+  'aria-expanded'?: boolean;
+  /** Id du panneau ouvert et fermé par le bouton. */
+  'aria-controls'?: string;
+  /** Référence vers le `<button>` natif, pour y ramener le focus. */
   ref?: Ref<HTMLButtonElement>;
 }
 
@@ -94,6 +98,8 @@ export function Button({
   'aria-describedby': ariaDescribedBy,
   icon,
   onClick,
+  'aria-expanded': ariaExpanded,
+  'aria-controls': ariaControls,
   ref,
   loading = false,
   loadingLabel,
@@ -124,6 +130,8 @@ export function Button({
       type={type}
       className={className}
       disabled={disabled}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
       aria-busy={loading || undefined}
       aria-disabled={loading || undefined}
       aria-describedby={ariaDescribedBy}
