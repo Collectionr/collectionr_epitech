@@ -1,0 +1,99 @@
+# =============================================================================
+# Migrations Prisma de la base PostgreSQL (prisma migrate deploy) — COLLR-777
+#
+# Applique les migrations du Backend qui ne sont pas encore en base, puis s'arrête.
+# Sans risque à relancer : une migration déjà appliquée est ignorée.
+# Image « tools » du Backend (COLLR-921), qui contient la CLI Prisma et le dossier
+# prisma/migrations (l'image de l'API ne les a pas) :
+#   docker build --target tools -t collectionr-backend-tools:dev backend/
+#
+# deploy.sh le lance tout seul à chaque déploiement, si l'image est importée.
+# À la main (par exemple après une nouvelle migration de l'équipe Back) :
+#   kubectl delete job migrations-prisma --namespace development --ignore-not-found && kubectl apply -f devops/k3s/migrations-prisma.yaml
+# Un Job terminé ne se relance pas avec un simple apply : il faut d'abord le supprimer.
+# =============================================================================
+# Identité propre du Job de migrations dans le cluster (S06 §3.2), sans aucun droit.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: migrations-prisma
+  namespace: development
+  labels:
+    app.kubernetes.io/name: migrations-prisma
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: database
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrations-prisma
+  namespace: development
+  labels:
+    app.kubernetes.io/name: migrations-prisma
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: database
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  # 3 nouveaux essais (environ 10 s, 20 s, 40 s) si PostgreSQL n'est pas encore prêt.
+  backoffLimit: 3
+  # Arrêt forcé au-delà de 5 minutes.
+  activeDeadlineSeconds: 300
+  # Le Job et ses logs restent visibles 24 h, puis Kubernetes le supprime tout seul.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrations-prisma
+        app.kubernetes.io/part-of: collectionr
+        app.kubernetes.io/component: database
+    spec:
+      # Never : chaque essai garde son propre Pod, donc ses logs.
+      restartPolicy: Never
+      serviceAccountName: migrations-prisma
+      # Les migrations n'appellent pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
+        # Utilisateur `node` de l'image (USER node, uid 1000).
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: migrations-prisma
+          image: collectionr-backend-tools:dev
+          imagePullPolicy: IfNotPresent
+          # Commande par défaut de l'image, écrite ici pour être lisible.
+          command: ["npx", "prisma", "migrate", "deploy"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Uniquement l'accès à la base : ni Redis ni JWT (moindre privilège, S01).
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_DB
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgresql.development.svc.cluster.local:5432/$(POSTGRES_DB)"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
