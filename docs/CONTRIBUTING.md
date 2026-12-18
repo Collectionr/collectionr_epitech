@@ -533,7 +533,11 @@ error: failed to push some refs to 'github.com:Collectionr/collectionr_epitech.g
 
 ## Mises à jour de dépendances (Dependabot) — COLLR-927
 
-Dependabot surveille les dépendances du dépôt, configuré dans [`.github/dependabot.yml`](../.github/dependabot.yml). Écosystèmes couverts : npm (racine, `backend/`, `frontend/`), pip (`microservices/tcg/`, `microservices/worker-ocr/`), GitHub Actions et Docker (`backend/`, `frontend/apps/web/`, `microservices/tcg/`). Chaque lundi, il ouvre au maximum 5 PR par écosystème.
+Dependabot surveille les dépendances du dépôt, configuré dans [`.github/dependabot.yml`](../.github/dependabot.yml). Écosystèmes couverts : npm (racine, `backend/`, `frontend/`), pip (`microservices/tcg/`, `microservices/worker-ocr/`), GitHub Actions et Docker (`backend/`, `frontend/apps/web/`, `microservices/tcg/`). Chaque lundi, il ouvre au maximum 5 PR par dossier (la limite `open-pull-requests-limit` s'applique à chaque entrée de `dependabot.yml`, pas à l'écosystème : npm a 3 entrées, soit jusqu'à 15 PR ouvertes).
+
+> **Prérequis GitHub** : les PR de sécurité dépendent du réglage *Settings > Code security > Dependabot security updates* (droits admin), que `dependabot.yml` ne gère pas. Les labels `ci` et `docker` doivent exister dans *Issues > Labels* : Dependabot n'applique que les labels existants (il crée `dependencies` lui-même).
+>
+> **À faire** : ajouter une entrée `docker` pour `/microservices/worker-ocr` quand son Dockerfile sera livré.
 
 ### Types de PR
 
