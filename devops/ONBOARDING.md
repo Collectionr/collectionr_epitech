@@ -76,7 +76,7 @@ cd collectionr
 |---|---|---|
 | Git | Tout le monde | `git --version` |
 | Docker | Tout le monde (build des images) | `docker --version` |
-| Node.js **24** + npm | **Tout le monde** (migrations et seeds au §3) + devs JS/TS | `node -v` → `v24.x` (version exacte : `.nvmrc`) |
+| Node.js **24** + npm | **Tout le monde** (hooks Git au §1.4) + devs JS/TS | `node -v` → `v24.x` (version exacte : `.nvmrc`) |
 | Python **3.13** | Devs Python (microservice TCG, Worker OCR) | Voir [§1.3](#13-python-devs-tcg-et-worker-ocr) |
 | 8 Go de RAM minimum | Tout le monde | 8 Go → utilise le mode `--light` |
 
@@ -197,22 +197,24 @@ kubectl apply -f devops/k3s/namespace.yaml
 
 ### 3.2 Construire et importer les images
 
-➡️ Sections **« Backend »**, **« Frontend »** et **« Microservice TCG »** de [`devops/README.md`](./README.md).
+➡️ Sections **« Backend »**, **« Migrations Prisma »**, **« Frontend »** et **« Microservice TCG »** de [`devops/README.md`](./README.md).
 
-Exemple pour le Backend, sous Linux / Windows (WSL2) :
+Exemple pour le Backend et son image **tools** (migrations et seeds), sous Linux / Windows (WSL2) :
 ```bash
 docker build -t collectionr-backend:dev backend/
 docker save collectionr-backend:dev | sudo k3s ctr images import -
+docker build --target tools -t collectionr-backend-tools:dev backend/
+docker save collectionr-backend-tools:dev | sudo k3s ctr images import -
 ```
 
 > macOS (Rancher Desktop, moteur dockerd) : **pas d'import**, l'image construite par `docker build` est directement visible par Kubernetes. À confirmer, voir [TODO connus](#10-todo-connus).
 
 Quelle image pour quel mode ?
-- `deploy.sh --light` → image **Backend** seulement.
-- `deploy.sh` (complet) → images **Backend + Frontend** (sinon le Frontend reste en `ErrImagePull`).
+- `deploy.sh --light` → images **Backend + tools**.
+- `deploy.sh` (complet) → images **Backend + tools + Frontend** (sinon le Frontend reste en `ErrImagePull`).
   Le **Microservice TCG** est optionnel pour l'instant : sans son image, `deploy.sh` le saute avec un avertissement.
 
-⚠️ **Après chaque `git pull` de `dev` qui touche le Backend**, reconstruis l'image, réimporte-la, puis redémarre le Pod
+⚠️ **Après chaque `git pull` de `dev` qui touche le Backend**, reconstruis les deux images, réimporte-les, puis redémarre le Pod
 (le tag `:dev` ne change pas, donc sans redémarrage le Pod garde l'ancienne image) :
 ```bash
 kubectl rollout restart deployment/backend --namespace development
@@ -234,23 +236,26 @@ Autres options utiles :
 
 ### 3.4 Appliquer les migrations Prisma
 
-Sur un poste neuf, la base est vide.
+Sur un poste neuf, la base est vide. **`deploy.sh` crée les tables tout seul** (§3.3), juste après PostgreSQL :
+✅ `Migrations Prisma à jour`.
 
-➡️ Section **« Migrations Prisma »** de [`devops/README.md`](./README.md).
+Si tu vois `⚠️ Image collectionr-backend-tools:dev absente`, construis et importe l'image tools (§3.2), puis relance `deploy.sh`.
 
-> Si `dev.sh` est déjà ouvert, son tunnel PostgreSQL suffit : saute le terminal 1 de la recette (sinon : `address already in use`).
+➡️ Détails et relance à la main : section **« Migrations Prisma »** de [`devops/README.md`](./README.md).
 
 ### 3.5 Charger les données de test (seeds)
 
 Fournies par le lead Back : rôles, catalogue (3 sets) et 10 comptes de démo avec une collection chacun.
 
-Juste après les migrations (§3.4), **dans le même terminal** (`DATABASE_URL` encore définie, avant le `unset`) :
+Après les migrations (§3.4), lance le Job de seed **à la main** (`deploy.sh` ne le fait jamais), puis attends la fin :
 ```bash
-SEED_DEMO_DATA=true npm run prisma:seed
+kubectl delete job seed-demo --namespace development --ignore-not-found && kubectl apply -f devops/k3s/seed-demo.yaml
+kubectl wait --for=condition=complete job/seed-demo --namespace development --timeout=300s
+kubectl logs --namespace development job/seed-demo
 ```
-✅ `Demo data seeded (new rows only): 10 users, 10 collections, …`. Relançable sans risque : il n'ajoute que ce qui manque (2e lancement → `0 users`).
+✅ `condition met`, puis `Demo data seeded (new rows only): 10 users, 10 collections, …`. Relançable sans risque : il n'ajoute que ce qui manque (2e lancement → `0 users`).
 
-> `SEED_DEMO_DATA=true` force la création des comptes de démo, quelle que soit la valeur de `NODE_ENV`. Ne jamais l'utiliser sur une base qui contient de vraies données.
+> Le Job force la création des comptes de démo (`SEED_DEMO_DATA=true`). Ne jamais le lancer sur une base qui contient de vraies données.
 
 Comptes de démo :
 
@@ -534,7 +539,8 @@ Classées dans l'ordre où tu risques de les croiser. La colonne **Voir** renvoi
 | `permission denied while trying to connect to the Docker daemon socket` | Ton utilisateur n'est pas dans le groupe `docker` | `sudo usermod -aG docker $USER`, puis rouvre le terminal | §1.2 |
 | `404` JSON `Cannot POST /api/v1/...` alors que `/health` répond | Image Backend plus ancienne que la route | Reconstruire + réimporter l'image, puis `kubectl rollout restart deployment/backend --namespace development` | §3.2 |
 | `Cannot find module 'pino-pretty'` | `NODE_ENV` n'est pas `production` dans le conteneur | Vérifie `NODE_ENV=production` dans le manifest | DevOps |
-| `Can't reach database server at localhost:5432` (Prisma) | Tunnel PostgreSQL fermé | Rouvre le tunnel (terminal 1 des migrations, ou `dev.sh`) | §3.4 · §6 |
+| `Can't reach database server at localhost:5432` (Prisma) | Tunnel PostgreSQL fermé | Rouvre le tunnel (`dev.sh`) | §6 |
+| `Image collectionr-backend-tools:dev absente` (`deploy.sh`) | Image tools pas construite ou pas importée : les tables ne sont pas créées | Construis et importe l'image tools, puis relance `deploy.sh` | §3.2 |
 | `address already in use` (port-forward) | Un autre tunnel utilise déjà ce port | Ferme l'autre terminal (un seul tunnel par port) | §6 |
 | `dev.sh` : « Un tunnel n'a pas démarré » | Port 5432, 6379 ou 6380 déjà pris | Arrête ton PostgreSQL/Redis local ou l'autre `dev.sh` | §6 |
 | `/health` → `degraded` | Une dépendance (souvent Redis) ne répond pas | Vérifier `dev.sh` (T1) et `REDIS_URL` | §6 |
