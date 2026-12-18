@@ -194,7 +194,22 @@ kubectl logs --namespace development job/migrations-prisma
 ✅ `condition met`, puis `No pending migrations to apply.` (ou la liste des migrations appliquées).
 Sans risque à relancer : une migration déjà appliquée est ignorée. Le Job et ses logs restent visibles 24 h.
 
-### Depuis le poste, via un tunnel (méthode de secours, et pour les seeds)
+### Données de test (seeds)
+
+Rôles, catalogue (3 sets) et 10 comptes de démo avec une collection chacun (comptes : ONBOARDING §3.5).
+Un Job **lancé à la main uniquement**, jamais par `deploy.sh` : les comptes de démo ont un mot de passe connu.
+Même image tools que les migrations, qui doivent être passées avant.
+```bash
+kubectl delete job seed-demo --namespace development --ignore-not-found && kubectl apply -f devops/k3s/seed-demo.yaml
+kubectl wait --for=condition=complete job/seed-demo --namespace development --timeout=300s
+kubectl logs --namespace development job/seed-demo
+```
+✅ `condition met`, puis `Demo data seeded (new rows only): 10 users, 10 collections, …`.
+Relançable sans risque : il n'ajoute que ce qui manque (2e lancement → `0 users`).
+
+> ⚠️ Ne jamais le lancer sur une base qui contient de vraies données.
+
+### Depuis le poste, via un tunnel (méthode de secours)
 
 Prérequis : Node.js installé.
 
@@ -209,14 +224,13 @@ cd backend
 npm ci
 export DATABASE_URL="postgresql://collectionr:$(kubectl get secret postgresql-credentials -n development -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)@localhost:5432/collectionr_dev"
 npx prisma migrate deploy
+SEED_DEMO_DATA=true npm run prisma:seed   # seulement si tu veux les données de test
 unset DATABASE_URL
 ```
 
 Puis `Ctrl+C` dans le terminal 1.
 
 Vérifier : `kubectl exec -n development postgresql-0 -- psql -U collectionr -d collectionr_dev -c '\dt'`
-
-<!-- TODO : ajouter la commande de seed du lead Back (probablement `npx prisma db seed`), dispo prochainement -->
 
 ---
 

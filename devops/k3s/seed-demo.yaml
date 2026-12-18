@@ -1,0 +1,108 @@
+# =============================================================================
+# Données de test de la base PostgreSQL (prisma:seed) — COLLR-778
+#
+# Charge les rôles, le catalogue (3 sets) et 10 comptes de démo avec une collection chacun,
+# puis s'arrête. Sans risque à relancer : il n'ajoute que ce qui manque.
+# Même image « tools » que les migrations (devops/k3s/migrations-prisma.yaml), qui doivent
+# être passées avant (deploy.sh s'en charge).
+#
+# ⚠️ Lancé À LA MAIN uniquement, jamais par deploy.sh : les comptes de démo ont un mot de passe
+# connu (Test!1234). Ne jamais le lancer sur une base qui contient de vraies données.
+#
+# Lancer (ou relancer) :
+#   kubectl delete job seed-demo --namespace development --ignore-not-found && kubectl apply -f devops/k3s/seed-demo.yaml
+# Un Job terminé ne se relance pas avec un simple apply : il faut d'abord le supprimer.
+# =============================================================================
+# Identité propre du Job de seed dans le cluster (S06 §3.2), sans aucun droit.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: seed-demo
+  namespace: development
+  labels:
+    app.kubernetes.io/name: seed-demo
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: database
+    app.kubernetes.io/managed-by: kubectl
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-demo
+  namespace: development
+  labels:
+    app.kubernetes.io/name: seed-demo
+    app.kubernetes.io/part-of: collectionr
+    app.kubernetes.io/component: database
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  # 3 nouveaux essais (environ 10 s, 20 s, 40 s) si PostgreSQL n'est pas encore prêt.
+  backoffLimit: 3
+  # Arrêt forcé au-delà de 10 minutes (catalogue + 10 collections).
+  activeDeadlineSeconds: 600
+  # Le Job et ses logs restent visibles 24 h, puis Kubernetes le supprime tout seul.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: seed-demo
+        app.kubernetes.io/part-of: collectionr
+        app.kubernetes.io/component: database
+    spec:
+      # Never : chaque essai garde son propre Pod, donc ses logs.
+      restartPolicy: Never
+      serviceAccountName: seed-demo
+      # Le seed n'appelle pas l'API Kubernetes : pas de jeton.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Filtre les appels système du noyau inutiles (profil par défaut du runtime).
+        seccompProfile:
+          type: RuntimeDefault
+        # Utilisateur `node` de l'image (USER node, uid 1000).
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: seed-demo
+          image: collectionr-backend-tools:dev
+          imagePullPolicy: IfNotPresent
+          # --silent : sans l'en-tête de npm, seules les lignes du seed sont écrites.
+          command: ["npm", "run", "--silent", "prisma:seed"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Uniquement l'accès à la base : ni Redis ni JWT (moindre privilège, S01).
+          env:
+            # Choix explicite : crée les comptes de démo (sinon le seed décide selon NODE_ENV).
+            - name: SEED_DEMO_DATA
+              value: "true"
+            # ts-node exécute le seed sans vérifier les types TypeScript : bien moins de mémoire, plus rapide
+            # (avec la vérification, Node dépasse la limite de 512 Mi : « heap out of memory », vu le 18/12/2026).
+            # Les types sont déjà vérifiés par la CI du Backend (lint, tests, build).
+            - name: TS_NODE_TRANSPILE_ONLY
+              value: "true"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: POSTGRES_DB
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgresql.development.svc.cluster.local:5432/$(POSTGRES_DB)"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
