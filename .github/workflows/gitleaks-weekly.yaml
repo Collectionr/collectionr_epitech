@@ -4,9 +4,6 @@ on:
   schedule:
     - cron: "0 5 * * 1"   # chaque lundi 05:00 UTC (06h/07h à Paris)
   workflow_dispatch:
-  push:
-    branches:
-       -  COLLR-795/feat/planifier-scan-gitleaks-historique-complet
 
 permissions:
   contents: read
