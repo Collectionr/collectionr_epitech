@@ -4,7 +4,8 @@
 # =============================================================================
 #
 # Profil --light (Alpha) : PostgreSQL + Redis OCR + Redis TCG + Backend
-#                          + purge RGPD quotidienne des comptes (CronJob).
+#                          + purge RGPD quotidienne des comptes (CronJob)
+#                          + migrations Prisma (Job, si l'image tools est importée).
 # Profil complet         : idem + Frontend (si frontend.yaml existe).
 #                          + Microservice TCG (si tcg.yaml existe).
 # Les Workers (OCR, TCG) seront ajoutés en Beta.
@@ -17,7 +18,8 @@
 # Prérequis :
 #   - K3s installé (setup-local.sh / setup-wsl2.sh / setup-macos.sh)
 #   - Secrets créés (voir la section "Secrets" de devops/README.md)
-#   - Images construites et importées (sections "Backend", "Frontend" et "Microservice TCG" du README)
+#   - Images construites et importées (sections "Backend", "Migrations Prisma", "Frontend" et
+#     "Microservice TCG" du README)
 # =============================================================================
 
 set -euo pipefail
@@ -227,6 +229,31 @@ kubectl create configmap "$PROFILE_CONFIGMAP" -n "$NAMESPACE" \
 # --- 8. Attendre que tout soit prêt -----------------------------------------
 info "Attente du démarrage (2 min max par service)..."
 wait_ready statefulset postgresql
+
+# Migrations Prisma : dès que PostgreSQL est prêt, avant d'attendre le Backend.
+# Optionnelles tant que l'image tools n'est pas importée (comme le Microservice TCG) : on prévient sans échouer.
+# Un Job terminé ne se relance pas avec un simple apply : on le supprime d'abord.
+if [[ "$(kubectl get nodes -o jsonpath='{.items[*].status.images[*].names}')" != *"collectionr-backend-tools:dev"* ]]; then
+  warn "Image collectionr-backend-tools:dev absente : migrations Prisma non lancées."
+  echo "   👉 Pour les lancer : section « Migrations Prisma » de devops/README.md"
+else
+  info "Migrations Prisma (5 min max)..."
+  STEP="migrations Prisma"
+  HINT="kubectl logs -n $NAMESPACE job/migrations-prisma"
+  kubectl delete job migrations-prisma -n "$NAMESPACE" --ignore-not-found >/dev/null
+  kubectl apply -f "$K3S_DIR/migrations-prisma.yaml" >/dev/null
+  # On s'arrête dès que le Job a réussi (Complete) ou abandonné (Failed). 60 × 5 s = activeDeadlineSeconds du Job.
+  job_state=""
+  for _ in $(seq 1 60); do
+    job_state="$(kubectl get job migrations-prisma -n "$NAMESPACE" -o jsonpath='{.status.conditions[?(@.status=="True")].type}')"
+    [[ "$job_state" == *Complete* || "$job_state" == *Failed* ]] && break
+    sleep 5
+  done
+  [[ "$job_state" == *Complete* ]] || fail "Les migrations Prisma ont échoué (ou n'ont pas fini en 5 min).
+   👉 Logs : kubectl logs -n $NAMESPACE job/migrations-prisma"
+  ok "Migrations Prisma à jour"
+fi
+
 wait_ready statefulset redis-ocr
 wait_ready statefulset redis-tcg
 wait_ready deployment backend \

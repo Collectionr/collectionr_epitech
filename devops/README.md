@@ -47,9 +47,8 @@ Pour un poste neuf, dans cet ordre :
 
 1. **Installer K3s** avec le script de ton OS : `devops/scripts/setup-local.sh` (Linux), `setup-wsl2.sh` (Windows/WSL2) ou `setup-macos.sh` (macOS).
 2. **Créer les Secrets** → [Secrets](#secrets-à-créer-avant-de-déployer)
-3. **Construire et importer l'image Backend** → [Backend](#backend-backend) et [Frontend](#frontend)
-4. **Lancer les services** : `./devops/scripts/deploy.sh --light`
-5. **Poste neuf uniquement : créer les tables** → [Migrations Prisma](#migrations-prisma)
+3. **Construire et importer les images** → [Backend](#backend-backend), [Migrations Prisma](#migrations-prisma) (image tools) et [Frontend](#frontend)
+4. **Lancer les services** : `./devops/scripts/deploy.sh --light` (les tables sont créées au passage)
 
 Vérifier : `./devops/scripts/deploy.sh --status`
 
@@ -173,8 +172,29 @@ kubectl apply -f devops/k3s/backend.yaml
 
 ## Migrations Prisma
 
-L'image Backend ne contient pas l'outil Prisma. Sur un **poste neuf** (base vide), on applique les migrations depuis le poste, via un tunnel.
-À refaire aussi quand l'équipe Back ajoute une nouvelle migration.
+Les migrations créent et mettent à jour les tables de la base. Elles sont lancées par un **Job Kubernetes**
+(`devops/k3s/migrations-prisma.yaml`), avec l'image **tools** du Backend : l'image de l'API ne contient pas l'outil Prisma.
+
+**Une fois par poste, et à chaque nouvelle migration de l'équipe Back** : construire et importer l'image tools (depuis la racine du repo) :
+```bash
+docker build --target tools -t collectionr-backend-tools:dev backend/ 2>&1 | tail -3
+docker save collectionr-backend-tools:dev | sudo k3s ctr images import -
+```
+✅ `Successfully tagged collectionr-backend-tools:dev` (ou `naming to …`), puis `… saved`.
+
+Ensuite, **`deploy.sh` lance les migrations tout seul**, juste après PostgreSQL : ✅ `Migrations Prisma à jour`.
+Sans l'image, il affiche un avertissement et continue (pas d'échec).
+
+Relancer à la main, sans tout redéployer :
+```bash
+kubectl delete job migrations-prisma --namespace development --ignore-not-found && kubectl apply -f devops/k3s/migrations-prisma.yaml
+kubectl wait --for=condition=complete job/migrations-prisma --namespace development --timeout=180s
+kubectl logs --namespace development job/migrations-prisma
+```
+✅ `condition met`, puis `No pending migrations to apply.` (ou la liste des migrations appliquées).
+Sans risque à relancer : une migration déjà appliquée est ignorée. Le Job et ses logs restent visibles 24 h.
+
+### Depuis le poste, via un tunnel (méthode de secours, et pour les seeds)
 
 Prérequis : Node.js installé.
 
@@ -197,8 +217,6 @@ Puis `Ctrl+C` dans le terminal 1.
 Vérifier : `kubectl exec -n development postgresql-0 -- psql -U collectionr -d collectionr_dev -c '\dt'`
 
 <!-- TODO : ajouter la commande de seed du lead Back (probablement `npx prisma db seed`), dispo prochainement -->
-
-> En Beta, les migrations seront lancées automatiquement par un Job Kubernetes.
 
 ---
 
