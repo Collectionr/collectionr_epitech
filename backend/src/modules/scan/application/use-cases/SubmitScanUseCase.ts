@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { assertScanImageReadable } from '../../domain/rules/AssertScanImageReadable';
 import { computeOcrExpiresAt } from '../../domain/rules/OcrJobDeadline';
 import { buildOcrImagePath } from '../../domain/rules/OcrImagePath';
+import { OcrJobNotQueuedError } from '../errors/OcrJobNotQueuedError';
 import { ScanUnavailableError } from '../errors/ScanUnavailableError';
 import { OCR_JOB_QUEUE } from '../ports/IOcrJobQueue';
 import type { IOcrJobQueue } from '../ports/IOcrJobQueue';
@@ -26,7 +27,9 @@ export interface SubmittedScan {
 /**
  * Receives the photo of one card (CDC §3.4.1, COLLR-420): checks it, puts it on the Shared Volume
  * under a new job id, then queues the job for the OCR worker. The order matters: a job is only
- * queued once its image is complete, and an image whose job could not be queued is deleted.
+ * queued once its image is complete, and the image is only deleted here when no worker can get the
+ * job. When the queue did not answer, the job may still reach a worker: the image stays for it, and
+ * the orphan cleanup deletes it later.
  */
 @Injectable()
 export class SubmitScanUseCase {
@@ -46,8 +49,10 @@ export class SubmitScanUseCase {
     const submittedAt = new Date();
     const expiresAt = computeOcrExpiresAt(submittedAt);
 
+    let imageSaved = false;
     try {
       await this.imageStore.saveImage(jobId, image.mimeType, image.content);
+      imageSaved = true;
       await this.jobQueue.submit(
         {
           jobId,
@@ -60,12 +65,15 @@ export class SubmitScanUseCase {
         input.userId,
       );
     } catch (error) {
+      const mayBeQueued = imageSaved && !(error instanceof OcrJobNotQueuedError);
       this.logger.error({
         job_id: jobId,
-        msg: 'Scan could not be queued',
+        msg: mayBeQueued ? 'Scan may be queued, image kept' : 'Scan could not be queued',
         exc_type: error instanceof Error ? error.name : 'unknown',
       });
-      await this.discard(jobId);
+      if (!mayBeQueued) {
+        await this.discard(jobId);
+      }
       throw new ScanUnavailableError(error);
     }
 

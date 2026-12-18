@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { parseOcrJobMessage } from '../../application/codecs/OcrMessageCodec';
+import { OcrJobNotQueuedError } from '../../application/errors/OcrJobNotQueuedError';
 import type { OcrJobMessage } from '../../domain/entities/OcrMessages';
 import { RedisOcrJobQueue } from './RedisOcrJobQueue';
 
@@ -65,26 +66,60 @@ describe('RedisOcrJobQueue', () => {
     expect(parseOcrJobMessage(payload)).toEqual({ ok: true, value: job });
   });
 
-  it.each<[string, Replies]>([
-    ['a command of the transaction failed', [[new Error('WRONGTYPE'), null]]],
-    ['the transaction was aborted', null],
-  ])('rejects when %s', async (_label, replies) => {
-    const { client } = fakeRedis(() => Promise.resolve(replies));
+  it.each<[string, () => Promise<Replies>]>([
+    [
+      'XADD failed',
+      () =>
+        Promise.resolve([
+          [null, 6],
+          [null, 1],
+          [new Error('WRONGTYPE'), null],
+        ]),
+    ],
+    ['the transaction was aborted', () => Promise.resolve(null)],
+    [
+      'Redis discarded the transaction',
+      () =>
+        Promise.reject(new Error('EXECABORT Transaction discarded because of previous errors.')),
+    ],
+  ])('says the job was not queued when %s', async (_label, exec) => {
+    const { client } = fakeRedis(exec);
 
-    await expect(new RedisOcrJobQueue(client).submit(job, userId)).rejects.toThrow(
-      'could not be queued',
+    await expect(new RedisOcrJobQueue(client).submit(job, userId)).rejects.toBeInstanceOf(
+      OcrJobNotQueuedError,
     );
   });
 
-  it('gives up on a Redis that does not answer', async () => {
+  it.each<[string, () => Promise<Replies>]>([
+    ['the connection is lost', () => Promise.reject(new Error('Connection is closed.'))],
+    [
+      'XADD succeeded but another command failed',
+      () =>
+        Promise.resolve([
+          [new Error('WRONGTYPE'), null],
+          [null, 1],
+          [null, '1-0'],
+        ]),
+    ],
+  ])('does not claim the job was not queued when %s', async (_label, exec) => {
+    const { client } = fakeRedis(exec);
+
+    const failure: unknown = await new RedisOcrJobQueue(client)
+      .submit(job, userId)
+      .catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(OcrJobNotQueuedError);
+  });
+
+  it('gives up on a Redis that does not answer, without ruling the job out', async () => {
     jest.useFakeTimers();
     const { client } = fakeRedis(() => new Promise<Replies>(() => undefined));
 
-    const submitted = expect(new RedisOcrJobQueue(client).submit(job, userId)).rejects.toThrow(
-      'timed out',
-    );
+    const failure = new RedisOcrJobQueue(client).submit(job, userId).catch((e: unknown) => e);
     await jest.advanceTimersByTimeAsync(10_000);
 
-    await submitted;
+    await expect(failure).resolves.not.toBeInstanceOf(OcrJobNotQueuedError);
+    await expect(failure).resolves.toMatchObject({ message: 'OCR queue: timed out after 2000 ms' });
   });
 });

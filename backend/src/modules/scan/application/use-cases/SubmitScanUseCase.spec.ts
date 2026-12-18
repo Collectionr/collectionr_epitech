@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ScanImageRejectedError } from '../../domain/errors/ScanImageRejectedError';
 import { OCR_JOB_TIMEOUT_MS } from '../../domain/rules/OcrPolicy';
+import { OcrJobNotQueuedError } from '../errors/OcrJobNotQueuedError';
 import { ScanUnavailableError } from '../errors/ScanUnavailableError';
 import type { IOcrJobQueue } from '../ports/IOcrJobQueue';
 import type { IScanImageProcessor, ProcessedScanImage } from '../ports/IScanImageProcessor';
@@ -114,15 +115,25 @@ describe('SubmitScanUseCase', () => {
     expect(calls).toEqual(['delete']);
   });
 
-  it('deletes the image of a job that could not be queued', async () => {
-    submitJob.mockRejectedValue(new Error('redis down'));
+  it('deletes the image of a job the queue did not take', async () => {
+    submitJob.mockRejectedValue(new OcrJobNotQueuedError());
 
     await expect(submit()).rejects.toBeInstanceOf(ScanUnavailableError);
     expect(calls).toEqual(['save', 'delete']);
   });
 
+  it('keeps the image when the job may still reach a worker', async () => {
+    submitJob.mockRejectedValue(new Error('OCR queue: timed out after 2000 ms'));
+
+    await expect(submit()).rejects.toBeInstanceOf(ScanUnavailableError);
+    expect(calls).toEqual(['save']);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.objectContaining({ msg: 'Scan may be queued, image kept' }),
+    );
+  });
+
   it('logs the id of a job that could not be queued', async () => {
-    submitJob.mockRejectedValue(new Error('redis down'));
+    submitJob.mockRejectedValue(new OcrJobNotQueuedError());
 
     await expect(submit()).rejects.toBeInstanceOf(ScanUnavailableError);
 
@@ -130,12 +141,12 @@ describe('SubmitScanUseCase', () => {
     expect(errorLog).toHaveBeenCalledWith({
       job_id: jobId,
       msg: 'Scan could not be queued',
-      exc_type: 'Error',
+      exc_type: 'OcrJobNotQueuedError',
     });
   });
 
   it('still reports the queue failure when the image cannot be deleted either', async () => {
-    const queueFailure = new Error('redis down');
+    const queueFailure = new OcrJobNotQueuedError();
     submitJob.mockRejectedValue(queueFailure);
     deleteJob.mockRejectedValue(new Error('read-only volume'));
 

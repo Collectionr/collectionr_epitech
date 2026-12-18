@@ -3,6 +3,7 @@ import type { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../../../shared/infrastructure/redis/RedisModule';
 import { runWithTimeout } from '../../../../shared/infrastructure/RunWithTimeout';
 import { serializeOcrJobMessage } from '../../application/codecs/OcrMessageCodec';
+import { OcrJobNotQueuedError } from '../../application/errors/OcrJobNotQueuedError';
 import type { IOcrJobQueue } from '../../application/ports/IOcrJobQueue';
 import type { OcrJobMessage } from '../../domain/entities/OcrMessages';
 import { OCR_JOB_RECORD_TTL_MS } from '../../domain/rules/OcrPolicy';
@@ -10,6 +11,11 @@ import { OCR_JOBS_STREAM, OCR_PAYLOAD_FIELD, ocrJobRecordKey } from './OcrRedisK
 
 /** How long a user is kept waiting for Redis before being told the scan is unavailable. */
 const OCR_QUEUE_TIMEOUT_MS = 2000;
+
+/** Error code of an EXEC that Redis discarded as a whole, e.g. a write refused on a full queue. */
+const DISCARDED_TRANSACTION_CODE = 'EXECABORT';
+
+type ExecReplies = [Error | null, unknown][] | null;
 
 /**
  * The OCR queue on Redis Streams (contract §3). The job record (hash `ocr:job:<jobId>`: owner and
@@ -37,10 +43,31 @@ export class RedisOcrJobQueue implements IOcrJobQueue {
       .pexpire(recordKey, OCR_JOB_RECORD_TTL_MS)
       .xadd(OCR_JOBS_STREAM, '*', OCR_PAYLOAD_FIELD, payload);
 
-    const replies = await runWithTimeout(transaction.exec(), OCR_QUEUE_TIMEOUT_MS, 'OCR queue');
-    const failure = replies?.find(([error]) => error !== null)?.[0];
-    if (replies === null || failure) {
-      throw new Error('The OCR job could not be queued', { cause: failure });
+    let replies: ExecReplies;
+    try {
+      // The timeout stops the wait, not the commands: Redis may still run them afterwards.
+      replies = await runWithTimeout(transaction.exec(), OCR_QUEUE_TIMEOUT_MS, 'OCR queue');
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith(DISCARDED_TRANSACTION_CODE)) {
+        throw new OcrJobNotQueuedError(error);
+      }
+      throw error;
+    }
+    this.assertQueued(replies);
+  }
+
+  /** A command that fails inside EXEC does not undo the others: only XADD decides for the workers. */
+  private assertQueued(replies: ExecReplies): void {
+    if (replies === null) {
+      throw new OcrJobNotQueuedError();
+    }
+    const published = replies[replies.length - 1]?.[0] === null;
+    const failure = replies.find(([error]) => error !== null)?.[0];
+    if (!published) {
+      throw new OcrJobNotQueuedError(failure);
+    }
+    if (failure) {
+      throw new Error('The OCR job was queued without its record', { cause: failure });
     }
   }
 }

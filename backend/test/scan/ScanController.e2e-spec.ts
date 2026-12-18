@@ -27,7 +27,9 @@ describe('ScanController (e2e)', () => {
   /** What the OCR queue double received: the payloads of ocr:jobs and the owners of the jobs. */
   const queued: string[] = [];
   const owners = new Map<string, string>();
-  let queueIsDown = false;
+  let queueRefuses = false;
+  /** How long the double takes to run a transaction: a stalled Redis still runs it in the end. */
+  let queueDelayMs = 0;
 
   const http = (): ReturnType<typeof request> => request(context.app.getHttpServer());
 
@@ -47,12 +49,13 @@ describe('ScanController (e2e)', () => {
             pending.push(() => queued.push(payload));
             return transaction;
           },
-          exec: () => {
-            if (queueIsDown) {
-              return Promise.reject(new Error('connect ECONNREFUSED 10.0.0.7:6379'));
+          exec: async () => {
+            if (queueRefuses) {
+              throw new Error('EXECABORT Transaction discarded (10.0.0.7:6379)');
             }
+            await new Promise((resolve) => setTimeout(resolve, queueDelayMs));
             pending.forEach((apply) => apply());
-            return Promise.resolve(pending.map(() => [null, 'OK']));
+            return pending.map(() => [null, 'OK']);
           },
         };
         return transaction;
@@ -71,7 +74,8 @@ describe('ScanController (e2e)', () => {
     rmSync(join(volume, 'jobs'), { recursive: true, force: true });
     queued.length = 0;
     owners.clear();
-    queueIsDown = false;
+    queueRefuses = false;
+    queueDelayMs = 0;
   });
 
   let accounts = 0;
@@ -197,15 +201,30 @@ describe('ScanController (e2e)', () => {
     await expect(storedJobs()).resolves.toEqual([]);
   });
 
-  it('answers a generic 503 and keeps no image when the queue is down', async () => {
+  it('answers a generic 503 and keeps no image when Redis refuses the job', async () => {
     const { token } = await account();
-    queueIsDown = true;
+    queueRefuses = true;
 
     const response = await scan(token).attach('image', photo, 'card.jpg').expect(503);
 
     expect(response.body).toMatchObject({ statusCode: 503, message: 'An internal error occurred' });
     expect(JSON.stringify(response.body)).not.toContain('10.0.0.7');
     await expect(storedJobs()).resolves.toEqual([]);
+  });
+
+  it('keeps the image of a job that Redis queues after the backend gave up', async () => {
+    const { token } = await account();
+    queueDelayMs = 2500;
+
+    await scan(token).attach('image', photo, 'card.jpg').expect(503);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    expect(queued).toHaveLength(1);
+    const message = parseOcrJobMessage(queued[0]);
+    if (!message.ok) {
+      throw new Error('The queued message is not a valid job');
+    }
+    await expect(readFile(join(volume, message.value.imagePath))).resolves.not.toHaveLength(0);
   });
 
   it('answers 429 beyond the quota, with a counter of its own for each user', async () => {
