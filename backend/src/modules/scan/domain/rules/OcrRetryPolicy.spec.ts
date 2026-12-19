@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { OCR_FAILURES } from '../value-objects/OcrFailureCode';
 import type { OcrFailureCode } from '../value-objects/OcrFailureCode';
 import { OCR_MAX_ATTEMPTS } from './OcrPolicy';
@@ -7,9 +9,21 @@ const failureCodes = Object.keys(OCR_FAILURES) as OcrFailureCode[];
 const retryable = failureCodes.filter((code) => OCR_FAILURES[code].retryable);
 const final = failureCodes.filter((code) => !OCR_FAILURES[code].retryable);
 
+// Shared with the tests of the OCR worker: both sides must retry, and keep the image for, the same
+// failures.
+const contractList = JSON.parse(
+  readFileSync(
+    join(
+      __dirname,
+      '../../../../../../docs/AI/workflow/exemples-contrat-ocr/retryable-error-codes.json',
+    ),
+    'utf8',
+  ),
+) as { retryable_error_codes: string[] };
+
 describe('shouldRetryOcrJob', () => {
-  it('only retries the failures that can be transient', () => {
-    expect(retryable.sort()).toEqual(['INFERENCE_FAILED', 'MODEL_UNAVAILABLE']);
+  it('retries exactly the failures the contract lists', () => {
+    expect([...retryable].sort()).toEqual([...contractList.retryable_error_codes].sort());
   });
 
   it.each(retryable)('retries %s after the first attempt', (code) => {

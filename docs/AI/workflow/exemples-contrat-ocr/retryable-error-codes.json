@@ -1,0 +1,3 @@
+{
+  "retryable_error_codes": ["MODEL_UNAVAILABLE", "INFERENCE_FAILED"]
+}

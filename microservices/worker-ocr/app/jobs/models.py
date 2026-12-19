@@ -74,6 +74,8 @@ def _does_not_start_with_a_space(value: str) -> str:
 
 SchemaVersion = Annotated[int, AfterValidator(_known_version)]
 JobId = Annotated[str, StringConstraints(pattern=JOB_ID_PATTERN)]
+# 1 for the first try, incremented by the backend each time it queues the job again.
+Attempt = Annotated[int, Field(ge=1)]
 # A time zone is mandatory: a bare local time is ambiguous.
 Timestamp = Annotated[
     AwareDatetime, PlainSerializer(_format_timestamp, return_type=str, when_used="json")
@@ -82,6 +84,7 @@ ImageMimeType = Literal["image/jpeg", "image/png", "image/webp"]
 Language = Literal["fr", "en"]
 
 _JOB_ID = TypeAdapter(JobId)
+_ATTEMPT = TypeAdapter(Attempt)
 
 
 # Text read off a card ends up in the backend's logs and catalogue queries: no
@@ -136,8 +139,7 @@ class Job(BaseModel):
     # Relative to the root of the shared volume. Only ever jobs/<job_id>/input.<ext>.
     image_path: Annotated[str, StringConstraints(max_length=IMAGE_PATH_MAX_LENGTH)]
     image_mime_type: ImageMimeType
-    # 1 for the first try, incremented by the backend each time it queues the job again.
-    attempt: int = Field(ge=1)
+    attempt: Attempt
     submitted_at: Timestamp
     # From this moment on, nobody waits for the answer any more.
     expires_at: Timestamp
@@ -164,6 +166,16 @@ class Job(BaseModel):
         return now >= self.expires_at
 
 
+def _json_object(message: str) -> dict[str, object]:
+    """The fields of a message, none when it is not a JSON object."""
+    try:
+        payload = json.loads(message)
+    except (ValueError, RecursionError):
+        # RecursionError: a message nested thousands of levels deep ("[[[[...").
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def extract_job_id(message: str) -> str | None:
     """The job id of a message that is not a valid Job, when it holds a usable one.
 
@@ -171,14 +183,17 @@ def extract_job_id(message: str) -> str | None:
     until the job times out.
     """
     try:
-        payload = json.loads(message)
-    except (ValueError, RecursionError):
-        # RecursionError: a message nested thousands of levels deep ("[[[[...").
+        return _JOB_ID.validate_python(_json_object(message).get("job_id"))
+    except ValidationError:
         return None
-    if not isinstance(payload, dict):
-        return None
+
+
+def extract_attempt(message: str) -> int | None:
+    """The attempt of a message that is not a valid Job, when it can be read."""
     try:
-        return _JOB_ID.validate_python(payload.get("job_id"))
+        return _ATTEMPT.validate_python(
+            _json_object(message).get("attempt"), strict=True
+        )
     except ValidationError:
         return None
 
@@ -203,6 +218,13 @@ class ErrorCode(StrEnum):
     INFERENCE_FAILED = "INFERENCE_FAILED"
 
 
+# Failures the backend may queue again (contract §6.2). Whether a failure can be
+# retried is fixed by its code: the event carries no `retryable` field.
+RETRYABLE_ERROR_CODES = frozenset(
+    {ErrorCode.MODEL_UNAVAILABLE, ErrorCode.INFERENCE_FAILED}
+)
+
+
 class EventError(BaseModel):
     model_config = _CONTRACT_CONFIG
 
@@ -219,6 +241,9 @@ class Event(BaseModel):
     # No default: a document without its version is off contract, like for the backend.
     schema_version: SchemaVersion
     job_id: JobId
+    # The attempt of the job the event answers. The backend ignores the error of an
+    # earlier attempt. None only for a job too broken to tell it (contract §5.2).
+    attempt: Attempt | None = None
     status: EventStatus
     emitted_at: Timestamp
     # Present if and only if the status is `error`.
@@ -230,8 +255,18 @@ class Event(BaseModel):
             raise ValueError("error does not match status")
         return self
 
+    @model_validator(mode="after")
+    def _check_attempt_is_told(self) -> Self:
+        invalid_job = (
+            self.error is not None and self.error.code is ErrorCode.INVALID_JOB
+        )
+        if self.attempt is None and not invalid_job:
+            raise PydanticCustomError("attempt", "attempt is required")
+        return self
+
     def to_json(self) -> str:
-        # `error` is left out of the other statuses, as in the contract's examples.
+        # `error` is left out of the other statuses, and an unreadable `attempt` of
+        # an INVALID_JOB, as in the contract's examples.
         return self.model_dump_json(exclude_none=True)
 
 

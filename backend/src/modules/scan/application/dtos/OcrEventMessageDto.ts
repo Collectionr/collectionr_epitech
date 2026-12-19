@@ -2,11 +2,14 @@ import { Type } from 'class-transformer';
 import {
   Equals,
   IsIn,
+  IsInt,
   IsISO8601,
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -16,6 +19,7 @@ import {
   OCR_SCHEMA_VERSION,
   OCR_TIMESTAMP_ZONE_PATTERN,
 } from '../../domain/rules/OcrContract';
+import { OCR_MAX_ATTEMPTS } from '../../domain/rules/OcrPolicy';
 import { OCR_WORKER_STATUSES } from '../../domain/value-objects/OcrJobStatus';
 import type { OcrWorkerStatus } from '../../domain/value-objects/OcrJobStatus';
 import { OCR_WORKER_FAILURE_CODES } from '../../domain/value-objects/OcrFailureCode';
@@ -37,7 +41,7 @@ export class OcrWorkerErrorDto {
  * Wire format of a status event (worker -> backend), snake_case like the JSON. It never carries
  * the result: that is in the result file. `error` must be present for the `error` status and
  * absent otherwise; the codec checks it (a decorator on one property cannot express "required for
- * error, forbidden otherwise").
+ * error, forbidden otherwise"). Same for `attempt`, which only an `INVALID_JOB` may leave out.
  */
 export class OcrEventMessageDto {
   @Equals(OCR_SCHEMA_VERSION)
@@ -45,6 +49,12 @@ export class OcrEventMessageDto {
 
   @Matches(OCR_JOB_ID_PATTERN)
   job_id!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(OCR_MAX_ATTEMPTS)
+  attempt?: number | null;
 
   @IsIn(OCR_WORKER_STATUSES)
   status!: OcrWorkerStatus;

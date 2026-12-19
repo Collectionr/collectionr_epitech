@@ -55,8 +55,14 @@ interface OcrEventBase {
 /**
  * Worker -> backend, on the `ocr:events` stream. Status only: the result of a `done` job is in the
  * result file, written before the event is published. `error` iff the status is `error`.
+ * `attempt` is the one of the job the event answers, so that the error of an earlier attempt can be
+ * ignored; it is null only on an `INVALID_JOB` whose job did not tell it.
  */
 export type OcrEvent =
-  | (OcrEventBase & { readonly status: 'processing' })
-  | (OcrEventBase & { readonly status: 'done' })
-  | (OcrEventBase & { readonly status: 'error'; readonly error: OcrWorkerError });
+  | (OcrEventBase & { readonly status: 'processing'; readonly attempt: number })
+  | (OcrEventBase & { readonly status: 'done'; readonly attempt: number })
+  | (OcrEventBase & {
+      readonly status: 'error';
+      readonly attempt: number | null;
+      readonly error: OcrWorkerError;
+    });
