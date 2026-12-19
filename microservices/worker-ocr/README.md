@@ -329,8 +329,10 @@ Le code (identifiants, commentaires, messages de log) est en anglais ; la docume
   devait lire ce flux un jour, la suppression à l'acquittement serait à revoir.
 - **Une image gardée pour un réessai attend le backend.** Après `MODEL_UNAVAILABLE` ou
   `INFERENCE_FAILED`, le worker ne la supprime pas : c'est au backend de supprimer le dossier du job
-  quand il ne le rejoue pas, et à son nettoyage de secours de rattraper le reste. Tant que cette
-  partie du backend n'est pas livrée (COLLR-420), ces images restent sur le volume.
+  quand il ne le rejoue pas, et à son nettoyage de secours de rattraper le reste. Le backend de
+  `dev` ne fait encore ni l'un ni l'autre : ces images restent sur le volume. Le nettoyage de
+  secours est apporté par la PR #136 (COLLR-420), pas encore fusionnée ; le réessai et la
+  suppression immédiate à l'abandon restent à livrer (COLLR-421).
 - **Un job repris est rejoué en entier**, sauf si son `result.json` est déjà écrit : le traitement
   doit rester rejouable sans effet de bord.
 - **Un job repris à un worker arrêté a peu de temps devant lui.** Avec les valeurs par défaut, la

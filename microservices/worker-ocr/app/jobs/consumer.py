@@ -262,7 +262,7 @@ class JobConsumer:
         # After a failure the backend may queue again, the image stays: the next
         # attempt reads the same file. The backend removes the folder of the job
         # once it gives up (contract §6.2).
-        if failure is None or failure not in RETRYABLE_ERROR_CODES:
+        if failure not in RETRYABLE_ERROR_CODES:
             self._delete_image(job)
         logger.info(
             "Job finished",
