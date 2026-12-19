@@ -1,0 +1,16 @@
+# Libraries of the real model (OCR_MODEL=qwen), on top of requirements.txt.
+# The CI does not install them: the worker imports them only when it loads the model.
+#
+# Written by hand, unlike requirements.txt: these are the versions the worker was
+# run with (Python 3.13, CUDA 12.4), not a full lock of their own dependencies.
+#
+# torch and torchvision come from the PyTorch index matching the CUDA version of
+# the machine, before the rest:
+#   pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements-qwen.txt
+torch==2.6.0
+torchvision==0.21.0
+transformers==5.5.4
+accelerate==1.13.0
+bitsandbytes==0.49.2
+pillow==11.1.0

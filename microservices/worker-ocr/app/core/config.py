@@ -15,6 +15,10 @@ REDIS_URL_SCHEMES = ("redis://", "rediss://")
 
 # Name of a Redis stream, of a consumer group or of a consumer.
 RedisName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+# Hugging Face id of a model (`Qwen/Qwen2.5-VL-7B-Instruct`) or path of its folder.
+ModelLocation = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=260)
+]
 
 
 class Settings(BaseSettings):
@@ -41,9 +45,13 @@ class Settings(BaseSettings):
     # directory must exist: the worker reads the images and writes the results there.
     ocr_shared_dir: DirectoryPath
 
-    # Inference engine loaded at startup; only the fake engine exists for now.
-    ocr_model: Literal["stub"] = "stub"
+    # Inference engine loaded at startup. "stub" is the fake engine: no model, no
+    # GPU, the same sample card for every job. "qwen" is the real model: it needs a
+    # GPU and the libraries of requirements-qwen.txt.
+    ocr_model: Literal["stub", "qwen"] = "stub"
     ocr_stub_delay: float = Field(default=0.0, ge=0, le=60)  # seconds
+    # "qwen" only: the model to load. The default is the one that was evaluated.
+    ocr_qwen_model: ModelLocation = "Qwen/Qwen2.5-VL-7B-Instruct"
 
     # Stream names: the contract gives them as examples still to be confirmed, hence
     # configuration and not constants. They must match the backend's.
