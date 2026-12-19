@@ -7,6 +7,7 @@
  * décision PO du 21/11/2026, à confirmer dans Figma (Inscription V2, nœud 684:7).
  * `sidebar` : largeur de Sidebar sur le web (COLLR-603).
  * `topbar-search` : largeur maximale de SearchBar dans Topbar (COLLR-603).
+ * `modal-sm`, `modal-md` : largeurs maximales du Modal (COLLR-703, valeurs validées par le PO).
  */
 export const sizing = {
   control: 40,
@@ -15,4 +16,6 @@ export const sizing = {
   form: 480,
   sidebar: 220,
   'topbar-search': 548,
+  'modal-sm': 400,
+  'modal-md': 560,
 } as const;

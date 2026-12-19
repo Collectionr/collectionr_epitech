@@ -101,16 +101,29 @@ export function createDesignPreset(platform: Platform): Partial<Config> {
         ...durations,
       },
       transitionTimingFunction: { DEFAULT: `cubic-bezier(${motion.easing.join(',')})` },
-      // Seule animation autorisée : le fondu d'apparition (Badge). Ni spinner, ni shimmer.
+      // Animations autorisées, web uniquement : fondu d'apparition (Badge, fond du Modal), entrée du
+      // Modal (fondu et montée de space-8) et fondu de sortie, maintenu jusqu'à la fermeture.
+      // Ni spinner, ni shimmer.
       animation: {
         none: 'none',
         ...(platform === 'web'
           ? {
               'fade-in': `fade-in var(--duration-snap) cubic-bezier(${motion.easing.join(',')})`,
+              'modal-in': `modal-in var(--duration-snap) cubic-bezier(${motion.easing.join(',')})`,
+              'fade-out': `fade-out var(--duration-instant) cubic-bezier(${motion.easing.join(',')}) forwards`,
             }
           : {}),
       },
-      keyframes: platform === 'web' ? { 'fade-in': { from: { opacity: '0' } } } : {},
+      keyframes:
+        platform === 'web'
+          ? {
+              'fade-in': { from: { opacity: '0' } },
+              'modal-in': {
+                from: { opacity: '0', transform: `translateY(${spacing['space-8']}px)` },
+              },
+              'fade-out': { to: { opacity: '0' } },
+            }
+          : {},
       aspectRatio,
       extend: {
         // Hauteurs, largeurs minimales et maximales (h-control, min-w-badge, max-w-form) :

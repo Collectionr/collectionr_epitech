@@ -1,5 +1,7 @@
 export { LoginForm } from './LoginForm';
 export type { LoginFormProps, LoginFormValues } from './LoginForm';
+export { Modal } from './Modal';
+export type { ModalConfirmTone, ModalProps, ModalSize } from './Modal';
 export { Sidebar } from './Sidebar';
 export type { SidebarDestinations, SidebarProps } from './Sidebar';
 export { SignupBrandPanel } from './SignupBrandPanel';

@@ -11,3 +11,27 @@ configure({ asyncUtilTimeout: 3000 });
 afterEach(() => {
   cleanup();
 });
+
+// jsdom 20 connaît l'élément <dialog> et son attribut `open`, mais n'implémente ni showModal() ni
+// close(). Polyfill minimal, pour le Modal : showModal() pose `open` (et refuse un dialog hors du
+// document, comme le navigateur) ; close() retire `open` puis émet `close` dans une tâche suivante,
+// comme le navigateur. Il ne simule rien d'autre : ni top layer, ni piège du focus, ni Échap, ni
+// fond inerte. Les tests émettent eux-mêmes les événements du navigateur (`cancel`, `close`).
+if (
+  typeof HTMLDialogElement !== 'undefined' &&
+  typeof HTMLDialogElement.prototype.showModal !== 'function'
+) {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    if (!this.isConnected) {
+      throw new DOMException('Le dialog doit être dans le document.', 'InvalidStateError');
+    }
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    if (!this.hasAttribute('open')) {
+      return;
+    }
+    this.removeAttribute('open');
+    setTimeout(() => this.dispatchEvent(new Event('close')));
+  };
+}
