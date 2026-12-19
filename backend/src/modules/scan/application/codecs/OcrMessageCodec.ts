@@ -159,17 +159,23 @@ function readEventWire(wire: WireObject): OcrParseResult<OcrEvent> {
   const dto = checked.value;
   const base = { jobId: dto.job_id, emittedAt: new Date(dto.emitted_at) };
   const { error } = dto;
+  const attempt = dto.attempt ?? null;
+  const missingAttempt = 'attempt is required unless the error is INVALID_JOB';
 
   // `error` goes with the `error` status and with nothing else; a message carrying it on another
   // status (or missing it on `error`) is ambiguous, so it is refused rather than interpreted.
   if (dto.status === 'error' && present(error)) {
-    return {
-      ok: true,
-      value: { ...base, status: 'error', error: { code: error.code, message: error.message } },
-    };
+    if (attempt === null && error.code !== 'INVALID_JOB') {
+      return fail(missingAttempt);
+    }
+    const { code, message } = error;
+    return { ok: true, value: { ...base, status: 'error', attempt, error: { code, message } } };
   }
   if (dto.status !== 'error' && !present(error)) {
-    return { ok: true, value: { ...base, status: dto.status } };
+    if (attempt === null) {
+      return fail(missingAttempt);
+    }
+    return { ok: true, value: { ...base, status: dto.status, attempt } };
   }
   return fail(`error does not match status "${dto.status}"`);
 }
@@ -183,6 +189,8 @@ function eventToWire(event: OcrEvent): WireObject {
   const wire: WireObject = {
     schema_version: OCR_SCHEMA_VERSION,
     job_id: event.jobId,
+    // Left out when unknown, as the worker does.
+    ...(event.attempt === null ? {} : { attempt: event.attempt }),
     status: event.status,
     emitted_at: event.emittedAt.toISOString(),
   };

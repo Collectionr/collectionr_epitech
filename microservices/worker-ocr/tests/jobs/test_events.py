@@ -35,6 +35,7 @@ def test_an_event_is_a_single_payload_field_holding_its_json(
     event = Event(
         schema_version=SCHEMA_VERSION,
         job_id=JOB_ID,
+        attempt=1,
         status=EventStatus.PROCESSING,
         emitted_at=datetime(2026, 11, 15, 10, 0, 1, 200_000, tzinfo=UTC),
     )
@@ -52,6 +53,7 @@ def test_an_error_event_carries_its_code_and_message(redis_client: Redis) -> Non
     event = Event(
         schema_version=SCHEMA_VERSION,
         job_id=JOB_ID,
+        attempt=1,
         status=EventStatus.ERROR,
         emitted_at=datetime(2026, 11, 15, 10, 0, 3, 500_000, tzinfo=UTC),
         error=EventError(
@@ -74,6 +76,7 @@ def test_events_are_kept_in_the_order_they_were_published(redis_client: Redis) -
             Event(
                 schema_version=SCHEMA_VERSION,
                 job_id=JOB_ID,
+                attempt=1,
                 status=status,
                 emitted_at=datetime.now(UTC),
             )
@@ -101,6 +104,7 @@ def test_the_stream_is_bounded(
         Event(
             schema_version=SCHEMA_VERSION,
             job_id=JOB_ID,
+            attempt=1,
             status=EventStatus.DONE,
             emitted_at=datetime.now(UTC),
         )

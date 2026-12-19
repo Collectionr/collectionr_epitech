@@ -191,6 +191,7 @@ describe('parseOcrEventMessage', () => {
       value: {
         jobId: JOB_ID,
         status: 'processing',
+        attempt: 1,
         emittedAt: new Date('2026-11-15T10:00:01.200Z'),
       },
     });
@@ -202,6 +203,7 @@ describe('parseOcrEventMessage', () => {
       value: {
         jobId: JOB_ID,
         status: 'done',
+        attempt: 1,
         emittedAt: new Date('2026-11-15T10:00:04.200Z'),
       },
     });
@@ -213,6 +215,7 @@ describe('parseOcrEventMessage', () => {
       value: {
         jobId: JOB_ID,
         status: 'error',
+        attempt: 1,
         emittedAt: new Date('2026-11-15T10:00:03.500Z'),
         error: { code: 'NO_CARD_DETECTED', message: 'No card found in the image' },
       },
@@ -230,6 +233,36 @@ describe('parseOcrEventMessage', () => {
     ['a result, which belongs in the result file', { result: { name: 'Pikachu' } }],
   ])('refuses %s', (_label, changes) => {
     expect(parseOcrEventMessage(withChanges('event-done.json', changes)).ok).toBe(false);
+  });
+
+  it.each([0, 3, 1.5, '1'])('refuses the attempt number %p', (attempt) => {
+    const raw = withChanges('event-done.json', { attempt });
+
+    expect(reasonOf(parseOcrEventMessage(raw))).toContain('attempt');
+  });
+
+  it.each(['event-processing.json', 'event-done.json', 'event-error.json'])(
+    'refuses %s without its attempt',
+    (name) => {
+      for (const attempt of [undefined, null]) {
+        expect(reasonOf(parseOcrEventMessage(withChanges(name, { attempt })))).toBe(
+          'attempt is required unless the error is INVALID_JOB',
+        );
+      }
+    },
+  );
+
+  it('reads an INVALID_JOB whose job did not tell its attempt', () => {
+    const parsed = parseOcrEventMessage(example('event-error-invalid-job.json'));
+
+    expect(parsed.ok && parsed.value).toMatchObject({ status: 'error', attempt: null });
+  });
+
+  it('reads the attempt of an INVALID_JOB when the worker could read it', () => {
+    const raw = withChanges('event-error-invalid-job.json', { attempt: 2 });
+    const parsed = parseOcrEventMessage(raw);
+
+    expect(parsed.ok && parsed.value.attempt).toBe(2);
   });
 
   it('refuses an error code that is not a worker failure', () => {
@@ -284,12 +317,22 @@ describe('serializeOcrEventMessage', () => {
     [
       'processing',
       'event-processing.json',
-      { jobId: JOB_ID, status: 'processing', emittedAt: new Date('2026-11-15T10:00:01.200Z') },
+      {
+        jobId: JOB_ID,
+        status: 'processing',
+        attempt: 1,
+        emittedAt: new Date('2026-11-15T10:00:01.200Z'),
+      },
     ],
     [
       'done',
       'event-done.json',
-      { jobId: JOB_ID, status: 'done', emittedAt: new Date('2026-11-15T10:00:04.200Z') },
+      {
+        jobId: JOB_ID,
+        status: 'done',
+        attempt: 1,
+        emittedAt: new Date('2026-11-15T10:00:04.200Z'),
+      },
     ],
     [
       'error',
@@ -297,11 +340,24 @@ describe('serializeOcrEventMessage', () => {
       {
         jobId: JOB_ID,
         status: 'error',
+        attempt: 1,
         emittedAt: new Date('2026-11-15T10:00:03.500Z'),
         error: { code: 'NO_CARD_DETECTED', message: 'No card found in the image' },
       },
     ],
   ];
+
+  it('leaves an unknown attempt out of an INVALID_JOB, as the worker does', () => {
+    const written = serializeOcrEventMessage({
+      jobId: JOB_ID,
+      status: 'error',
+      attempt: null,
+      emittedAt: new Date('2026-11-15T10:00:00.400Z'),
+      error: { code: 'INVALID_JOB', message: 'Job message does not follow the contract' },
+    });
+
+    expect(JSON.parse(written)).toEqual(exampleObject('event-error-invalid-job.json'));
+  });
 
   it.each(events)('writes the documented %s example', (_status, file, event) => {
     expect(JSON.parse(serializeOcrEventMessage(event))).toEqual(exampleObject(file));
@@ -319,6 +375,7 @@ describe('serializeOcrEventMessage', () => {
       serializeOcrEventMessage({
         jobId: JOB_ID,
         status: 'error',
+        attempt: 1,
         emittedAt: new Date('2026-11-15T10:00:03.500Z'),
         error: { code: 'NO_CARD_DETECTED', message: '' },
       }),
@@ -327,7 +384,12 @@ describe('serializeOcrEventMessage', () => {
 
   it('throws on an invalid date', () => {
     expect(() =>
-      serializeOcrEventMessage({ jobId: JOB_ID, status: 'processing', emittedAt: new Date('x') }),
+      serializeOcrEventMessage({
+        jobId: JOB_ID,
+        status: 'processing',
+        attempt: 1,
+        emittedAt: new Date('x'),
+      }),
     ).toThrow('invalid date');
   });
 });

@@ -170,6 +170,7 @@ def test_only_the_events_of_the_pushed_jobs_are_followed(
     earlier = Event(
         schema_version=SCHEMA_VERSION,
         job_id="00000000-0000-4000-8000-000000000000",
+        attempt=1,
         status=EventStatus.DONE,
         emitted_at=datetime.now(UTC),
     )
@@ -263,6 +264,7 @@ def test_an_event_off_contract_is_ignored(script: Redis, caplog: Logs) -> None:
     valid = Event(
         schema_version=SCHEMA_VERSION,
         job_id="00000000-0000-4000-8000-000000000000",
+        attempt=1,
         status=EventStatus.PROCESSING,
         emitted_at=NOW,
     )

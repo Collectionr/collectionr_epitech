@@ -26,6 +26,7 @@ from app.jobs.models import (
     EventStatus,
     Job,
     ResultFile,
+    extract_attempt,
     extract_job_id,
 )
 from app.jobs.queue import Delivery, JobQueue
@@ -229,7 +230,12 @@ class JobConsumer:
         logger.error(
             "Invalid job message rejected", extra={"job_id": job_id, "fields": fields}
         )
-        self._publish(job_id, EventStatus.ERROR, ErrorCode.INVALID_JOB)
+        self._publish(
+            job_id,
+            extract_attempt(message),
+            EventStatus.ERROR,
+            ErrorCode.INVALID_JOB,
+        )
 
     def _process(self, job: Job) -> None:
         if self._volume.read_result(job.job_id) is not None:
@@ -239,26 +245,28 @@ class JobConsumer:
             logger.warning(
                 "Job already has a result, not run again", extra={"job_id": job.job_id}
             )
-            self._publish(job.job_id, EventStatus.DONE)
+            self._publish(job.job_id, job.attempt, EventStatus.DONE)
             self._delete_image(job)
             return
 
         if job.is_expired(self._clock()):
             # Nobody waits for the answer any more: the image is not even opened.
             logger.warning("Expired job not processed", extra={"job_id": job.job_id})
-            self._publish(job.job_id, EventStatus.ERROR, ErrorCode.JOB_EXPIRED)
+            self._publish(
+                job.job_id, job.attempt, EventStatus.ERROR, ErrorCode.JOB_EXPIRED
+            )
             self._delete_image(job)
             return
 
-        self._publish(job.job_id, EventStatus.PROCESSING)
+        self._publish(job.job_id, job.attempt, EventStatus.PROCESSING)
         logger.info("Job started", extra={"job_id": job.job_id, "attempt": job.attempt})
         failure, duration_ms = self._execute(job)
         # `done` only once the result file is complete on the volume: when the
         # backend receives it, the file is there.
         if failure is None:
-            self._publish(job.job_id, EventStatus.DONE)
+            self._publish(job.job_id, job.attempt, EventStatus.DONE)
         else:
-            self._publish(job.job_id, EventStatus.ERROR, failure)
+            self._publish(job.job_id, job.attempt, EventStatus.ERROR, failure)
         # After a failure the backend may queue again, the image stays: the next
         # attempt reads the same file. The backend removes the folder of the job
         # once it gives up (contract §6.2).
@@ -334,7 +342,11 @@ class JobConsumer:
         return None, duration_ms
 
     def _publish(
-        self, job_id: str, status: EventStatus, failure: ErrorCode | None = None
+        self,
+        job_id: str,
+        attempt: int | None,
+        status: EventStatus,
+        failure: ErrorCode | None = None,
     ) -> None:
         error = (
             None
@@ -345,6 +357,7 @@ class JobConsumer:
             Event(
                 schema_version=SCHEMA_VERSION,
                 job_id=job_id,
+                attempt=attempt,
                 status=status,
                 emitted_at=self._clock(),
                 error=error,

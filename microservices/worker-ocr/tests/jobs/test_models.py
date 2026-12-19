@@ -13,6 +13,7 @@ from app.jobs.contract import (
     SCHEMA_VERSION,
 )
 from app.jobs.models import (
+    RETRYABLE_ERROR_CODES,
     CardResult,
     ErrorCode,
     Event,
@@ -20,6 +21,7 @@ from app.jobs.models import (
     EventStatus,
     Job,
     ResultFile,
+    extract_attempt,
     extract_job_id,
 )
 from tests.conftest import CONTRACT_EXAMPLES, NOW, build_job
@@ -64,6 +66,7 @@ def test_the_job_of_the_contract_is_read() -> None:
         (Event, "event-processing.json"),
         (Event, "event-done.json"),
         (Event, "event-error.json"),
+        (Event, "event-error-invalid-job.json"),
         (ResultFile, "result-file.json"),
         (ResultFile, "result-file-partial.json"),
     ],
@@ -227,6 +230,7 @@ def test_an_event_leaves_the_error_out_unless_the_job_failed() -> None:
     event = Event(
         schema_version=SCHEMA_VERSION,
         job_id=JOB_ID,
+        attempt=1,
         status=EventStatus.DONE,
         emitted_at=NOW,
     )
@@ -234,6 +238,7 @@ def test_an_event_leaves_the_error_out_unless_the_job_failed() -> None:
     assert json.loads(event.to_json()) == {
         "schema_version": 1,
         "job_id": JOB_ID,
+        "attempt": 1,
         "status": "done",
         "emitted_at": "2026-11-15T10:00:00.000Z",
     }
@@ -249,6 +254,7 @@ def test_an_error_is_refused_on_an_event_that_is_not_an_error(
         Event(
             schema_version=SCHEMA_VERSION,
             job_id=JOB_ID,
+            attempt=1,
             status=status,
             emitted_at=NOW,
             error=error,
@@ -260,6 +266,7 @@ def test_an_error_event_needs_its_error() -> None:
         Event(
             schema_version=SCHEMA_VERSION,
             job_id=JOB_ID,
+            attempt=1,
             status=EventStatus.ERROR,
             emitted_at=NOW,
         )
@@ -271,6 +278,10 @@ def test_an_error_event_needs_its_error() -> None:
         {"schema_version": 2},
         {"status": "pending"},
         {"status": "timeout"},
+        {"attempt": 0},
+        {"attempt": "1"},
+        {"attempt": True},
+        {"attempt": None},
         {"job_id": "not-a-uuid"},
         {"emitted_at": "2026-11-15T10:00:03"},
         {"result": {"name": "Pikachu"}},
@@ -292,6 +303,44 @@ def test_an_event_off_contract_is_refused(changes: dict[str, Any]) -> None:
 
     with pytest.raises(ValidationError):
         Event.model_validate_json(message)
+
+
+@pytest.mark.parametrize(
+    "name", ["event-processing.json", "event-done.json", "event-error.json"]
+)
+def test_an_event_says_which_attempt_it_answers(name: str) -> None:
+    fields = example_fields(name)
+    del fields["attempt"]
+
+    with pytest.raises(ValidationError) as error:
+        Event.model_validate_json(json.dumps(fields))
+
+    assert broken_fields(error.value) == {"attempt"}
+
+
+@pytest.mark.parametrize(
+    ("message", "attempt"),
+    [
+        (json.dumps({"attempt": 2, "schema_version": 99}), 2),
+        (json.dumps({"attempt": 0}), None),
+        (json.dumps({"attempt": "2"}), None),
+        (json.dumps({"attempt": True}), None),
+        (json.dumps({"attempt": 2.0}), None),
+        (json.dumps({"job_id": JOB_ID}), None),
+        (json.dumps([2]), None),
+        ("not json", None),
+    ],
+)
+def test_the_attempt_of_an_invalid_message_is_used_only_if_readable(
+    message: str, attempt: int | None
+) -> None:
+    assert extract_attempt(message) == attempt
+
+
+def test_the_retryable_codes_are_the_ones_of_the_contract() -> None:
+    listed = example_fields("retryable-error-codes.json")["retryable_error_codes"]
+
+    assert RETRYABLE_ERROR_CODES == set(listed)
 
 
 def test_a_card_nobody_could_read_is_still_a_result() -> None:

@@ -140,12 +140,13 @@ Les exemples complets sont dans [`exemples-contrat-ocr/`](exemples-contrat-ocr).
 
 ### 5.2 Événement de statut (worker → backend) — `ocr:events`
 
-Trois statuts, un message par transition. Le worker publie `processing` quand il prend le job, puis **exactement un** message final (`done` ou `error`). **Aucun message ne porte le résultat** : un champ `result` dans un événement est refusé.
+Trois statuts, un message par transition. Le worker publie `processing` quand il prend le job, puis **un** message final (`done` ou `error`) pour cet essai. Un message peut être republié si le job est livré deux fois (§1) : `attempt` dit de quel essai il parle. **Aucun message ne porte le résultat** : un champ `result` dans un événement est refusé.
 
 ```json
 {
   "schema_version": 1,
   "job_id": "a3f8c1d2-4e56-7890-abcd-ef1234567890",
+  "attempt": 1,
   "status": "done",
   "emitted_at": "2026-11-15T10:00:04.200Z"
 }
@@ -154,6 +155,7 @@ Trois statuts, un message par transition. Le worker publie `processing` quand il
 | Champ | Type | Règle |
 |---|---|---|
 | `schema_version`, `job_id` | — | Comme le job. |
+| `attempt` | entier | Celui du message de job traité. **Obligatoire**, avec une seule exception : sur un `error` `INVALID_JOB`, il est absent (ou `null`) si le worker n'a pas pu lire dans le job un entier supérieur ou égal à `1`. |
 | `status` | texte | `processing`, `done` ou `error`. (`pending` et `timeout` n'existent que côté backend, §6.1.) |
 | `emitted_at` | date | ISO 8601 avec fuseau. |
 | `error` | objet | **Présent si et seulement si** `status = error`. Absent ou `null` sinon. |
@@ -163,6 +165,8 @@ Trois statuts, un message par transition. Le worker publie `processing` quand il
 ```json
 { "code": "NO_CARD_DETECTED", "message": "No card found in the image" }
 ```
+
+`attempt` a rejoint les événements **sans changer `schema_version`** : aucun backend ne les lisait encore. Comme un lecteur refuse un champ en trop ou manquant, le worker et le backend doivent être à la même version du dépôt.
 
 `message` est un texte court qui sert aux **journaux** : **ni chemin du volume, ni donnée utilisateur**. Le texte montré à l'utilisateur dépend du `code`, jamais du `message`.
 
@@ -219,9 +223,13 @@ pending ──▶ processing ──▶ done
 
 `pending` (en file, rien reçu) et `timeout` (pas de réponse finale avant `expires_at`) sont décidés par le backend. **`done`, `error` et `timeout` sont définitifs.** Une erreur réessayable (§6.2) que le backend rejoue **ne fait donc pas passer le scan en `error`** : il n'y passe que si le backend ne rejoue pas le job. Tout événement qui ne correspond pas à une transition valide (un `processing` livré deux fois, un `done` qui arrive après le `timeout`) est acquitté et ignoré, avec une ligne de journal.
 
+**Événement d'un essai antérieur.** Un `processing` ou un `error` dont l'`attempt` est inférieur au numéro de l'essai en cours est acquitté et ignoré : il ne compte pas comme un échec de plus et ne fait pas supprimer le dossier du job. Un `done` est accepté quel que soit son `attempt`, puisque le résultat est sur le volume. Un `error` `INVALID_JOB` sans `attempt` ne peut pas être rattaché à un essai : le backend l'applique à l'essai en cours.
+
+Exemple : l'essai 1 échoue en `MODEL_UNAVAILABLE`, l'acquittement Redis est perdu et le backend met l'essai 2 en file. Le worker rejoue l'essai 1 : son `error` porte `attempt: 1`, le backend l'ignore et l'image reste disponible pour l'essai 2.
+
 ### 6.2 Codes d'erreur
 
-Le caractère *réessayable* est **fixé par le code**, pas annoncé par le worker : il n'y a pas de champ `retryable`.
+Le caractère *réessayable* est **fixé par le code**, pas annoncé par le worker : il n'y a pas de champ `retryable`. La liste des codes réessayables est aussi dans [`retryable-error-codes.json`](exemples-contrat-ocr/retryable-error-codes.json), que les tests du backend et du worker comparent à leur propre liste.
 
 | Code | Émis par | Signification | Réessai | Côté utilisateur |
 |---|---|---|---|---|

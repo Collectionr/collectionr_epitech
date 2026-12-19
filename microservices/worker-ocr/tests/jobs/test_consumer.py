@@ -145,12 +145,14 @@ def test_every_event_follows_the_contract(worker: Worker) -> None:
         assert list(fields) == [PAYLOAD_FIELD.encode()]
         event = json.loads(fields[PAYLOAD_FIELD.encode()])
         assert event["schema_version"] == 1
+        assert event["attempt"] == 1
         assert event["emitted_at"] == "2026-11-15T10:00:00.000Z"
         # The error only on an error, and never the result of the reading.
         assert ("error" in event) == (event["status"] == "error")
         assert set(event) <= {
             "schema_version",
             "job_id",
+            "attempt",
             "status",
             "emitted_at",
             "error",
@@ -208,9 +210,36 @@ def test_a_retry_reads_the_image_the_failed_attempt_left(worker: Worker) -> None
         "done",
     ]
     assert again.engine.calls == [job.job_id]
+    assert [event.attempt for event in again.published()] == [1, 1, 2, 2]
     # The job is over for good: the image goes.
     assert not again.volume.has_image(job)
     assert again.queue.unacknowledged_count() == 0
+
+
+def test_a_replayed_attempt_is_told_apart_from_the_next_one(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = worker.submit(job=build_job(attempt=1))
+
+    def out_of_memory(image: Path) -> None:
+        raise ModelUnavailableError("CUDA out of memory on device 0")
+
+    # The acknowledgement of attempt 1 is lost: its message stays pending, while the
+    # backend, which got the error, queues attempt 2.
+    monkeypatch.setattr(worker.queue, "ack", lambda delivery: None)
+    worker.engine.on_predict = out_of_memory
+    worker.consumer.run()
+
+    again = restarted(worker)
+    again.submit(content=None, job=build_job(job.job_id, attempt=2))
+    again.engine.on_predict = out_of_memory
+    again.consumer.run()
+
+    # Three errors for two attempts: the number is what lets the backend ignore the
+    # replay of the first one.
+    errors = [e.attempt for e in again.published() if e.status == "error"]
+    assert errors == [1, 1, 2]
+    assert again.volume.has_image(job)
 
 
 @pytest.mark.parametrize("image", [b"fail", b"crash", b"no-model"])
@@ -414,6 +443,21 @@ def test_a_job_is_processed_until_the_last_moment(worker: Worker) -> None:
 # --- Messages off contract -----------------------------------------------------
 
 
+def test_an_invalid_job_whose_attempt_is_unreadable_is_answered_without_it(
+    worker: Worker,
+) -> None:
+    job = build_job()
+    message = json.loads(job.model_dump_json()) | {"attempt": "first"}
+    worker.push_raw(json.dumps(message))
+
+    worker.consumer.run()
+
+    [fields] = entries_of(worker.client, EVENTS_STREAM)
+    event = json.loads(fields[PAYLOAD_FIELD.encode()])
+    assert event["error"]["code"] == "INVALID_JOB"
+    assert "attempt" not in event
+
+
 def test_an_invalid_job_with_a_usable_id_is_answered(
     worker: Worker, caplog: Logs
 ) -> None:
@@ -424,6 +468,7 @@ def test_an_invalid_job_with_a_usable_id_is_answered(
     worker.consumer.run()
 
     assert worker.statuses_of(job) == ["error:INVALID_JOB"]
+    assert [event.attempt for event in worker.published()] == [job.attempt]
     assert worker.engine.calls == []
     assert worker.queue.unacknowledged_count() == 0
     [entry] = logged(caplog, "Invalid job message rejected")

@@ -51,6 +51,10 @@ Backend                     Redis OCR                Shared Volume             W
   `INFERENCE_FAILED`) : le nouvel essai relit le même fichier. Elle est supprimée sur `done` et sur
   toute autre erreur. Si le backend ne rejoue pas le job, c'est lui qui supprime le dossier
   ([contrat §6.2](../../docs/AI/workflow/contrat-backend-worker-ocr.md#62-codes-derreur)).
+- **Chaque événement porte le numéro d'essai (`attempt`) du job traité.** Un essai rejoué parce que
+  son acquittement s'est perdu republie son erreur avec son propre numéro : le backend peut l'ignorer
+  ([contrat §6.1](../../docs/AI/workflow/contrat-backend-worker-ocr.md#61-statuts-côté-backend)).
+  Seul un `INVALID_JOB` peut ne pas en avoir, quand le message ne permet pas de le lire.
 - **Un job livré deux fois n'est pas recalculé.** Si un `result.json` valide existe déjà pour ce
   `job_id`, le worker republie `done` sans relancer l'inférence.
 - **Un job pris après son échéance (`expires_at`) n'est pas traité** : le worker répond
@@ -213,8 +217,8 @@ retiré ici :
 ```text
 "msg": "Job queued", "job_id": "131235be-…", "number": 1, "total": 5
 …
-"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "processing", "error_code": null
-"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "error", "error_code": "INFERENCE_FAILED"
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "processing", "attempt": 1, "error_code": null
+"msg": "Job status received", "job_id": "131235be-…", "number": 1, "total": 5, "status": "error", "attempt": 1, "error_code": "INFERENCE_FAILED"
 …
 "msg": "Job outcome", "job_id": "131235be-…", "number": 1, "status": "error", "duration_ms": null, "error_code": "INFERENCE_FAILED", "outcome_as_expected": true, "image_as_expected": true
 …
@@ -225,7 +229,7 @@ retiré ici :
 | Message | Niveau | Champs |
 | --- | --- | --- |
 | `Job queued` | info | `job_id`, `number`, `total` |
-| `Job status received` | info | `job_id`, `number`, `total`, `status`, `error_code` |
+| `Job status received` | info | `job_id`, `number`, `total`, `status`, `attempt`, `error_code` |
 | `Job outcome` | info, error si le job ne finit pas comme attendu | `job_id`, `number`, `status` (`null` : le worker n'a pas répondu), `duration_ms`, `error_code`, `outcome_as_expected`, `image_as_expected` |
 | `Jobs checked` | info, error si une vérification échoue | `outcomes_as_expected`, `fifo_order`, `images_as_expected` |
 | `Invalid event ignored` | warn | `entry_id` |

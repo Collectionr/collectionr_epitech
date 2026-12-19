@@ -185,6 +185,7 @@ def follow(
                     "number": numbers[event.job_id],
                     "total": len(jobs),
                     "status": event.status,
+                    "attempt": event.attempt,
                     "error_code": event.error.code if event.error else None,
                 },
             )
