@@ -156,4 +156,26 @@ export class EnvironmentVariables {
     message: 'TERMS_VERSION must be 1-32 characters among letters, digits, ".", "_" and "-"',
   })
   TERMS_VERSION: string = '1';
+
+  /**
+   * Root of the volume shared with the OCR worker, the directory that holds jobs/ (contract §4).
+   * Both must see the same one (/data/ocr in the cluster).
+   */
+  @IsString()
+  @IsNotEmpty()
+  OCR_SHARED_DIR: string = '/tmp/collectionr-ocr';
+
+  /** Max scans per user within the window below (default 20 — S03 §7: a quota per user). */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  SCAN_RATE_LIMIT: number = 20;
+
+  /** Window for SCAN_RATE_LIMIT, in seconds (default 60). Also how long scans stay refused once over. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(86400)
+  SCAN_RATE_LIMIT_WINDOW_SECONDS: number = 60;
 }

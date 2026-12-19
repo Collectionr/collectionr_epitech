@@ -78,7 +78,7 @@ stern --namespace development --selector app.kubernetes.io/part-of=collectionr -
 
 | Service | Format (§1) | `job_id` (§2) |
 |---|---|---|
-| Backend | ✅ `backend/src/shared/infrastructure/logging/CreateLoggerOptions.ts` | ⏳ À ajouter avec le flux de scan (Beta) |
+| Backend | ✅ `backend/src/shared/infrastructure/logging/CreateLoggerOptions.ts` | ✅ À la réception d'un scan et au nettoyage du volume (`modules/scan/`) ; ⏳ lecture des résultats |
 | Microservice TCG | ✅ `microservices/tcg/src/tcg_service/infrastructure/logging/json_logging.py` | ⏳ À ajouter avec les Workers TCG (Beta) |
 | Worker OCR | ⏳ À appliquer dès maintenant (en cours d'écriture) | ⏳ Avec le flux de scan (Beta) |
 | PostgreSQL, Redis, nginx | Format propre au logiciel, non modifiable : hors convention | — |
