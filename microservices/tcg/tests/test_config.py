@@ -68,6 +68,15 @@ def test_worker_defaults() -> None:
     assert settings.worker_block_timeout == 5
 
 
+def test_worker_block_timeout_stays_under_the_grace_period() -> None:
+    with pytest.raises(ValidationError):
+        WorkerSettings(
+            _env_file=None,
+            redis_url="redis://localhost:6379/0",
+            worker_block_timeout=26,
+        )
+
+
 def test_worker_rejects_another_scheme_without_quoting_the_url() -> None:
     with pytest.raises(ValidationError) as error:
         WorkerSettings(_env_file=None, redis_url="http://:s3cr3t@localhost:6379")

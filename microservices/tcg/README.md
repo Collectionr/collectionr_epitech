@@ -106,7 +106,7 @@ Les workers lisent leurs propres variables (ils n'ont pas encore besoin de Postg
 | --- | --- | --- | --- |
 | `REDIS_URL` | **oui** | — | `redis://:<mot_de_passe>@<hote>:<port>/<base>` — Redis TCG. Caractères spéciaux du mot de passe encodés (`#` → `%23`). |
 | `REDIS_CONNECT_TIMEOUT` | non | `5` | Délai de connexion à Redis en secondes (60 au maximum). |
-| `WORKER_BLOCK_TIMEOUT` | non | `5` | Durée d'une lecture bloquante, en secondes (1-60). C'est aussi le délai maximal avant qu'un worker inactif voie une demande d'arrêt : le garder sous le délai de grâce K3s (30 s). |
+| `WORKER_BLOCK_TIMEOUT` | non | `5` | Durée d'une lecture bloquante, en secondes (1-25). C'est aussi le délai maximal avant qu'un worker inactif voie une demande d'arrêt, d'où un maximum sous le délai de grâce K3s (30 s). |
 
 En staging, les variables sont injectées par l'environnement (Secret K3s), pas par un fichier.
 

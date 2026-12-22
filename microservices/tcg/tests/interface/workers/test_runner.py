@@ -6,6 +6,7 @@ import fakeredis
 import pytest
 
 from tcg_service.domain.entities.task import Task, WorkerRole
+from tcg_service.infrastructure.queue.redis_streams_queue import RedisStreamsQueue
 from tcg_service.interface.workers import runner, worker_api, worker_scraping
 
 
@@ -77,3 +78,23 @@ def test_an_unparsable_url_stops_the_start_without_quoting_it(
     output = capsys.readouterr().out
     assert "REDIS_URL cannot be parsed" in output
     assert "s3cr3t" not in output
+
+
+def test_an_unexpected_error_is_logged_as_json_without_its_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Kept out of the `raise` line: the call stack quotes source lines.
+    message = "s3cr3t"
+
+    def crash(_: object) -> None:
+        raise TypeError(message)
+
+    monkeypatch.setenv("REDIS_URL", "redis://redis.invalid:6379/0")
+    monkeypatch.setattr(RedisStreamsQueue, "ensure_group", crash)
+
+    assert runner.run_worker(WorkerRole.API) == 1
+
+    output = capsys.readouterr()
+    assert '"msg": "Worker crashed"' in output.out
+    assert '"exc_type": "TypeError"' in output.out
+    assert "s3cr3t" not in output.out + output.err

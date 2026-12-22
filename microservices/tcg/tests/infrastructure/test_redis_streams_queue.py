@@ -1,5 +1,6 @@
 import fakeredis
 import pytest
+from redis.exceptions import OutOfMemoryError
 
 from tcg_service.domain.entities.task import Task
 from tcg_service.domain.ports.queue import QueueUnavailableError
@@ -61,7 +62,7 @@ def test_a_task_goes_to_one_worker_of_the_group(client: fakeredis.FakeRedis) -> 
     client.xadd(STREAM, {"type": "test"})
     first, second = queue_of(client, "w1"), queue_of(client, "w2")
     first.ensure_group()
-    second.ensure_group()  # already exists: not an error
+    second.ensure_group()  # already exists
 
     assert first.read(1) is not None
     assert second.read(1) is None
@@ -98,13 +99,62 @@ def test_a_redis_that_does_not_answer_is_reported_as_unavailable() -> None:
         queue.ack(Task("1-0", {}))
 
 
-def test_another_group_creation_error_is_not_swallowed(
+def test_a_stream_of_another_type_is_reported_as_unavailable(
     client: fakeredis.FakeRedis,
 ) -> None:
     client.set(STREAM, "not a stream")
 
     with pytest.raises(QueueUnavailableError):
         queue_of(client).ensure_group()
+
+
+def refuse_writes(*_: object, **__: object) -> None:
+    """What a full Redis answers to XGROUP CREATE."""
+    raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'.")
+
+
+def test_a_full_redis_does_not_stop_a_worker_whose_group_exists(
+    client: fakeredis.FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.xadd(STREAM, {"type": "test"})
+    queue_of(client).ensure_group()
+    monkeypatch.setattr(client, "xgroup_create", refuse_writes)
+    restarted = queue_of(client, "w2")
+
+    restarted.ensure_group()
+
+    assert restarted.read(1) is not None
+
+
+def test_a_full_redis_without_the_group_is_reported_as_unavailable(
+    client: fakeredis.FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.xadd(STREAM, {"type": "test"})
+    monkeypatch.setattr(client, "xgroup_create", refuse_writes)
+
+    with pytest.raises(QueueUnavailableError):
+        queue_of(client).ensure_group()
+
+
+def test_the_group_is_created_next_to_the_group_of_someone_else(
+    client: fakeredis.FakeRedis,
+) -> None:
+    client.xgroup_create(STREAM, "another-group", id="0", mkstream=True)
+    queue = queue_of(client)
+
+    queue.ensure_group()
+
+    assert queue.read(1) is None  # no NOGROUP error
+
+
+def test_a_group_created_meanwhile_by_another_worker_is_not_an_error(
+    client: fakeredis.FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue_of(client, "w1").ensure_group()
+    second = queue_of(client, "w2")
+    monkeypatch.setattr(second, "_group_exists", lambda: False)
+
+    second.ensure_group()
 
 
 def test_an_unexpected_reply_is_refused(

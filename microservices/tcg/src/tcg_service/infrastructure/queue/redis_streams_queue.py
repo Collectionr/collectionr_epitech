@@ -83,15 +83,32 @@ class RedisStreamsQueue:
 
         The group starts at the beginning of the stream: tasks published before the
         first worker started are not skipped.
+
+        Looked up before being created: a full Redis (noeviction) refuses
+        XGROUP CREATE even for a group that exists, while it still serves reads and
+        acknowledgements. A worker restarting then could never drain the stream.
         """
         with _translated_errors():
+            if self._group_exists():
+                return
             try:
                 self._client.xgroup_create(
                     self._stream, self._group, id=_FIRST_ID, mkstream=True
                 )
             except ResponseError as error:
+                # Another worker of the role created it in between.
                 if not str(error).startswith(_GROUP_EXISTS_PREFIX):
                     raise
+
+    def _group_exists(self) -> bool:
+        # XINFO fails on a missing stream.
+        if not self._client.exists(self._stream):
+            return False
+        groups = self._client.xinfo_groups(self._stream)
+        if not isinstance(groups, list):
+            raise TypeError("Unexpected Redis reply to XINFO GROUPS")
+        name = self._group.encode()
+        return any(isinstance(g, dict) and g.get("name") == name for g in groups)
 
     def read(self, timeout: int) -> Task | None:
         with _translated_errors():

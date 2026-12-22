@@ -58,7 +58,8 @@ class WorkerSettings(BaseSettings):
     redis_url: SecretStr
     redis_connect_timeout: float = Field(default=5.0, gt=0, le=60)  # seconds
     # One blocking read of the queue: an idle worker notices a shutdown within it.
-    worker_block_timeout: int = Field(default=5, ge=1, le=60)  # seconds
+    # The maximum stays under the grace period of K3s (30 s).
+    worker_block_timeout: int = Field(default=5, ge=1, le=25)  # seconds
 
     @field_validator("redis_url")
     @classmethod

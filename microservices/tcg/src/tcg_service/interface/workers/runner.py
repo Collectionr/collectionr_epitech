@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 EXIT_INVALID_CONFIGURATION = 1
+EXIT_CRASHED = 1
 # Level used to report an invalid configuration: LOG_LEVEL may be the faulty variable.
 STARTUP_LOG_LEVEL = "info"
 
@@ -75,6 +76,11 @@ def run_worker(role: WorkerRole) -> int:
     logger.info("Worker started", extra={"role": role.value, "stream": role.stream})
     try:
         consumer.execute()
+    except Exception:
+        # A JSON line with the type and call stack, never the message: Python's own
+        # traceback would print it as plain text.
+        logger.critical("Worker crashed", extra={"role": role.value}, exc_info=True)
+        return EXIT_CRASHED
     finally:
         client.close()
     logger.info("Worker stopped", extra={"role": role.value})
