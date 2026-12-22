@@ -28,7 +28,7 @@ microservices/tcg/
 ├── requirements.txt              # versions épinglées (exécution), générées depuis pyproject.toml
 ├── requirements-dev.txt          # versions épinglées (exécution + outils de dev)
 ├── .env.example                  # variables d'environnement documentées
-├── Dockerfile                    # image multi-arch (x86-64 + ARM64), non-root
+├── Dockerfile                    # image multi-arch non-root, partagée par l'API et les workers
 ├── .lintstagedrc.json            # hook pre-commit : ruff check + ruff format
 ├── CLAUDE.md                     # conventions du service pour les agents IA
 ├── src/tcg_service/
@@ -213,11 +213,23 @@ package. Elle tourne avec un utilisateur **non-root** (UID/GID numériques `1000
 `runAsNonRoot`) et avec `APP_ENV=staging` par défaut (`/docs` désactivé). Toutes les variables de
 configuration sont à fournir par l'environnement.
 
-La même image lance un worker en remplaçant la commande :
+**Une seule image sert l'API et les deux workers** : seule la commande change (il n'y a pas de Dockerfile par
+worker).
+
+| Processus | Commande | Variable obligatoire |
+| --- | --- | --- |
+| API (commande par défaut) | `uvicorn tcg_service.main:app_factory --factory --host 0.0.0.0 --port 8000` | `DATABASE_URL` |
+| Worker API | `python -m tcg_service.interface.workers.worker_api` | `REDIS_URL` |
+| Worker Scraping | `python -m tcg_service.interface.workers.worker_scraping` | `REDIS_URL` |
 
 ```bash
 docker run --rm -e REDIS_URL='redis://…' collectionr-tcg python -m tcg_service.interface.workers.worker_api
+docker run --rm -e REDIS_URL='redis://…' collectionr-tcg python -m tcg_service.interface.workers.worker_scraping
 ```
+
+L'image ne contient aucun secret. Seul le worker Scraping aura besoin d'une clé d'API, `POKETRACE_API_KEY`,
+fournie par le Secret K3s `tcg-api-secrets`. Le code ne la lit pas encore (COLLR-805). Le worker API (TCGdex)
+n'a pas de clé.
 
 ## Qualité
 

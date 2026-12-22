@@ -1,6 +1,11 @@
 # syntax=docker/dockerfile:1
 
 # Multi-stage build for the TCG microservice (COLLR-686).
+# One shared image for the API and both workers (COLLR-754): each deployment overrides the command.
+#   API (default CMD)  uvicorn tcg_service.main:app_factory --factory --host 0.0.0.0 --port 8000
+#   API worker         python -m tcg_service.interface.workers.worker_api
+#   Scraping worker    python -m tcg_service.interface.workers.worker_scraping
+# No secret is baked into the image: they are all injected at runtime.
 # Build context: microservices/tcg/ (see .dockerignore). Python version aligned with requires-python in pyproject.toml.
 # Multi-arch (x86-64 + ARM64): the base image and every pinned dependency exist for both, e.g.
 #   docker buildx build --platform linux/amd64,linux/arm64 -t collectionr-tcg microservices/tcg/
