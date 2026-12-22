@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn[standard]>=0.32",
     "pydantic-settings>=2.6",
     "psycopg[binary,pool]>=3.2",
+    "redis>=8.0",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,8 @@ dev = [
     "httpx2>=2.0",
     "ruff>=0.8",
     "mypy>=2.0",
+    # In-memory Redis: the unit tests need no real Redis.
+    "fakeredis>=2.26",
 ]
 
 [tool.setuptools.packages.find]

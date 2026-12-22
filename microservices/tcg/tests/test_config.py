@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from tcg_service.config import Environment, Settings
+from tcg_service.config import Environment, Settings, WorkerSettings
 
 URL = "postgresql://user:secret@localhost:5432/db"
 
@@ -59,3 +59,16 @@ def test_database_url_is_masked() -> None:
     settings = build()
     assert "secret" not in repr(settings)
     assert "secret" not in str(settings)
+
+
+def test_worker_defaults() -> None:
+    settings = WorkerSettings(_env_file=None, redis_url="redis://localhost:6379/0")
+    assert settings.log_level == "info"
+    assert settings.redis_connect_timeout == 5
+    assert settings.worker_block_timeout == 5
+
+
+def test_worker_rejects_another_scheme_without_quoting_the_url() -> None:
+    with pytest.raises(ValidationError) as error:
+        WorkerSettings(_env_file=None, redis_url="http://:s3cr3t@localhost:6379")
+    assert "s3cr3t" not in str(error.value)

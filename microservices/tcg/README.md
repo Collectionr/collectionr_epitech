@@ -1,8 +1,9 @@
 # Microservice TCG
 
 Socle technique FastAPI du microservice TCG de Collectionr (COLLR-493, durci par COLLR-686).
-Il expose uniquement `GET /health` : aucune route métier, aucune synchronisation de cartes, aucun
-worker pour l'instant. Il est indépendant du backend NestJS (`backend/`) et se connecte à la
+Côté API, il expose uniquement `GET /health` : aucune route métier pour l'instant. Deux workers
+lisent leurs tâches dans Redis TCG (voir [Workers](#workers)), sans traitement métier ni
+synchronisation de cartes pour le moment. Il est indépendant du backend NestJS (`backend/`) et se connecte à la
 **même base PostgreSQL partagée** (source de vérité), via `psycopg` 3.
 
 **Règle d'écriture en base** : le schéma (tables, colonnes, clés uniques, migrations) est le
@@ -14,6 +15,7 @@ tables de ce contrat (UPSERT idempotents). Pour l'instant il ne fait qu'un `SELE
 
 - Python 3.13 (même version que le pipeline OCR ; figée à `3.13.9` dans le `Dockerfile`)
 - Une base PostgreSQL accessible (instance fournie par DevOps — cf. `devops/README.md`)
+- Pour les workers : Redis TCG (même source ; les tests unitaires n'en ont pas besoin)
 
 ## Structure
 
@@ -35,18 +37,20 @@ microservices/tcg/
 │   ├── domain/                   # entités et ports — aucun import de framework (bloqué par Ruff)
 │   │   ├── entities/             # HealthStatus, DependencyHealth
 │   │   └── ports/                # HealthIndicatorPort
-│   ├── application/              # cas d'usage (CheckHealthUseCase)
+│   ├── application/              # cas d'usage (CheckHealthUseCase, ConsumeTasksUseCase)
 │   ├── infrastructure/
 │   │   ├── logging/              # logs JSON sur stdout (JsonFormatter, configure_logging)
-│   │   └── persistence/          # pool psycopg 3 (Database), PostgresHealthIndicator
+│   │   ├── persistence/          # pool psycopg 3 (Database), PostgresHealthIndicator
+│   │   └── queue/                # RedisStreamsQueue (XREADGROUP / XACK)
 │   └── interface/
-│       └── api/                  # FastAPI : app (create_app), routes /health, schémas Pydantic
+│       ├── api/                  # FastAPI : app (create_app), routes /health, schémas Pydantic
+│       └── workers/              # points d'entrée worker_api et worker_scraping
 └── tests/                        # miroir de src/ + tests/integration (PostgreSQL réel)
 ```
 
 `domain/` n'importe aucun framework (FastAPI, Pydantic, psycopg, redis) : la règle `TID251` de Ruff
 le vérifie. Les use cases dépendent de ports (`domain/ports/`), implémentés dans `infrastructure/` et
-câblés dans `interface/api/app.py`.
+câblés dans `interface/api/app.py` (API) et `interface/workers/runner.py` (workers).
 
 ## Installation
 
@@ -57,7 +61,7 @@ python3.13 -m venv .venv             # Windows : py -3.13 -m venv .venv
 source .venv/bin/activate            # Windows : .venv\Scripts\activate
 pip install -r requirements-dev.txt  # versions épinglées
 pip install -e . --no-deps           # le package tcg_service lui-même
-cp .env.example .env                 # puis renseigner DATABASE_URL
+cp .env.example .env                 # puis renseigner DATABASE_URL (et REDIS_URL pour les workers)
 ```
 
 `.env` est ignoré par Git : ne jamais le committer.
@@ -94,6 +98,15 @@ Les variables sont lues dans l'environnement, puis dans `.env`. Elles sont valid
 | `DATABASE_CONNECT_TIMEOUT` | non | `5` | Délai de connexion en secondes (1-60). |
 | `DATABASE_STATEMENT_TIMEOUT` | non | `30` | Délai maximal d'une requête SQL métier (UPSERT des workers), en secondes (1-600). Appliqué à toutes les connexions du pool. |
 | `HEALTH_CHECK_TIMEOUT` | non | `3` | Délai maximal du contrôle PostgreSQL de `/health`, en secondes. Limité au seul `SELECT 1` de santé (`SET LOCAL`), sans effet sur les requêtes métier. |
+
+Les workers lisent leurs propres variables (ils n'ont pas encore besoin de PostgreSQL), et
+`LOG_LEVEL` :
+
+| Variable | Obligatoire | Défaut | Description |
+| --- | --- | --- | --- |
+| `REDIS_URL` | **oui** | — | `redis://:<mot_de_passe>@<hote>:<port>/<base>` — Redis TCG. Caractères spéciaux du mot de passe encodés (`#` → `%23`). |
+| `REDIS_CONNECT_TIMEOUT` | non | `5` | Délai de connexion à Redis en secondes (60 au maximum). |
+| `WORKER_BLOCK_TIMEOUT` | non | `5` | Durée d'une lecture bloquante, en secondes (1-60). C'est aussi le délai maximal avant qu'un worker inactif voie une demande d'arrêt : le garder sous le délai de grâce K3s (30 s). |
 
 En staging, les variables sont injectées par l'environnement (Secret K3s), pas par un fichier.
 
@@ -132,6 +145,43 @@ PostgreSQL indisponible — `503` : même format avec `"status": "degraded"` et
 d'identifiant ni de message d'erreur ; seul le type d'exception est journalisé. Le contrôle Redis
 (`cache`) sera ajouté quand Redis TCG sera câblé.
 
+## Workers
+
+Chaque worker est un processus du même package, avec sa propre commande :
+
+```bash
+python -m tcg_service.interface.workers.worker_api
+python -m tcg_service.interface.workers.worker_scraping
+```
+
+| Worker | Stream Redis TCG | Consumer group |
+| --- | --- | --- |
+| API | `tcg:tasks:api` | `tcg-api-workers` |
+| Scraping | `tcg:tasks:scraping` | `tcg-scraping-workers` |
+
+Ces noms sont définis dans `domain/entities/task.py` (`WorkerRole`), à réutiliser par le code qui
+publiera les tâches (`XADD`, COLLR-830).
+
+**Boucle de consommation** : le worker crée son groupe (et le stream) au besoin, prend une tâche à la
+fois (`XREADGROUP`), la traite, puis l'acquitte (`XACK`) et la retire du stream (`XDEL`). Si le
+traitement échoue, la tâche reste en attente (non acquittée) et le worker continue. Si Redis est
+indisponible, il réessaie toutes les 2 secondes. `SIGTERM` et Ctrl+C l'arrêtent après la tâche en
+cours ; le nom du consommateur est le nom d'hôte (nom du pod en K3s).
+
+**Limites actuelles** :
+
+- le traitement ne fait que journaliser la tâche (noms des champs, jamais les valeurs), puis
+  l'acquitte : ne rien publier d'utile dans ces streams avant les traitements métier ;
+- les tâches non acquittées ne sont pas encore reprises (COLLR-834) ;
+- pas de retry avec backoff ni d'identifiant de corrélation (COLLR-835).
+
+**Essayer avec un message de test** (le format des tâches reste à définir, COLLR-830) :
+
+```bash
+redis-cli -u "$REDIS_URL" XADD tcg:tasks:api '*' type test
+redis-cli -u "$REDIS_URL" XPENDING tcg:tasks:api tcg-api-workers   # 0 une fois acquitté
+```
+
 ## Logs
 
 Tous les logs (service, `psycopg`, uvicorn) sortent en **JSON, une ligne par événement, sur stdout**
@@ -162,6 +212,12 @@ Image en deux étapes (`python:3.13.9-slim-bookworm`), qui n'installe que `requi
 package. Elle tourne avec un utilisateur **non-root** (UID/GID numériques `10001`, compatibles
 `runAsNonRoot`) et avec `APP_ENV=staging` par défaut (`/docs` désactivé). Toutes les variables de
 configuration sont à fournir par l'environnement.
+
+La même image lance un worker en remplaçant la commande :
+
+```bash
+docker run --rm -e REDIS_URL='redis://…' collectionr-tcg python -m tcg_service.interface.workers.worker_api
+```
 
 ## Qualité
 

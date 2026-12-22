@@ -40,6 +40,8 @@ python-dotenv==1.2.4
     #   uvicorn
 pyyaml==6.0.3
     # via uvicorn
+redis==8.2.1
+    # via tcg-service (pyproject.toml)
 starlette==1.10.0
     # via fastapi
 typing-extensions==4.16.0

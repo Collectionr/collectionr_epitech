@@ -2,12 +2,14 @@
 
 Complète le [`CLAUDE.md`](../../CLAUDE.md) racine pour tout ce qui se trouve dans `microservices/tcg/` : en cas de
 conflit, ce fichier l'emporte. Service Python interne (appelé par le backend) qui alimentera les
-métadonnées et les prix des cartes ; pour l'instant seul `GET /health` existe.
+métadonnées et les prix des cartes ; pour l'instant : `GET /health` et la boucle de consommation des
+workers API et Scraping (sans traitement métier).
 
 ## Stack
 
 - Python **3.13** (figé à `3.13.9` dans le `Dockerfile`) · FastAPI · uvicorn · Pydantic Settings
 - PostgreSQL partagé avec le backend via **psycopg 3** (pool `psycopg_pool`)
+- Redis TCG (Redis Streams) via **redis-py** ; `fakeredis` dans les tests
 - Ruff (lint + format) · **mypy strict** (+ plugin `pydantic.mypy`) · Pytest + pytest-cov
 - Dépendances : bornes dans `pyproject.toml`, versions épinglées dans `requirements.txt` /
   `requirements-dev.txt` (générés par `uv pip compile --universal`, jamais édités à la main)
@@ -20,6 +22,7 @@ ruff format --check .       # formatage (ruff format . pour corriger)
 mypy                        # typage strict de src/ et tests/
 pytest --cov                # tests unitaires + couverture (seuil 50 %)
 TCG_TEST_DATABASE_URL='postgresql://…' pytest tests/integration   # PostgreSQL réel
+python -m tcg_service.interface.workers.worker_api   # ou worker_scraping (REDIS_URL requis)
 docker build -t collectionr-tcg .
 ```
 
@@ -31,7 +34,8 @@ Installation et régénération des dépendances : `README.md` (sections « Inst
 - **Clean Architecture 4 couches** dans `src/tcg_service/` : `domain/`, `application/`,
   `infrastructure/`, `interface/`. `domain/` n'importe aucun framework (FastAPI, Pydantic, psycopg,
   redis) — bloqué par la règle Ruff `TID251`. Les use cases dépendent de **ports** (`Protocol` dans
-  `domain/ports/`), implémentés dans `infrastructure/` et câblés dans `interface/api/app.py`.
+  `domain/ports/`), implémentés dans `infrastructure/` et câblés dans `interface/api/app.py` (API) ou
+  `interface/workers/runner.py` (workers).
 - **Nommage Python (PEP 8)** : modules et fichiers en `snake_case`, classes en `PascalCase`. La règle
   « fichiers en PascalCase » du CLAUDE.md racine ne concerne que le backend TypeScript.
 - **Code en anglais** : identifiants, commentaires, docstrings, messages de log et d'erreur,

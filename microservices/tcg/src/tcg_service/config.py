@@ -5,6 +5,9 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Same values as the backend's LOG_LEVEL (pino): one setting can serve both.
+LogLevel = Literal["fatal", "error", "warn", "info", "debug", "trace"]
+
 
 class Environment(StrEnum):
     DEV = "dev"
@@ -19,8 +22,7 @@ class Settings(BaseSettings):
     )
 
     app_env: Environment = Environment.DEV
-    # Same values as the backend's LOG_LEVEL (pino): one setting can serve both.
-    log_level: Literal["fatal", "error", "warn", "info", "debug", "trace"] = "info"
+    log_level: LogLevel = "info"
 
     # Same shared database and same variable as the NestJS backend.
     database_url: SecretStr
@@ -35,6 +37,34 @@ class Settings(BaseSettings):
     def _check_database_scheme(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value().startswith(("postgresql://", "postgres://")):
             raise ValueError("DATABASE_URL must start with postgresql://")
+        return value
+
+
+class WorkerSettings(BaseSettings):
+    """Workers configuration: Redis TCG only, no database until a task needs one."""
+
+    # hide_input_in_errors: a validation error never quotes the value it rejects
+    # (REDIS_URL and its password).
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    log_level: LogLevel = "info"
+
+    # Redis TCG: the tasks of the workers. The URL may hold a password.
+    redis_url: SecretStr
+    redis_connect_timeout: float = Field(default=5.0, gt=0, le=60)  # seconds
+    # One blocking read of the queue: an idle worker notices a shutdown within it.
+    worker_block_timeout: int = Field(default=5, ge=1, le=60)  # seconds
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_scheme(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith(("redis://", "rediss://")):
+            raise ValueError("REDIS_URL must start with redis:// or rediss://")
         return value
 
 

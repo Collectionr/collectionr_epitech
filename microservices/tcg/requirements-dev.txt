@@ -24,6 +24,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
 coverage==7.17.0
     # via pytest-cov
+fakeredis==2.42.0
+    # via tcg-service (pyproject.toml)
 fastapi==0.162.0
     # via
     #   -c requirements.txt
@@ -110,8 +112,15 @@ pyyaml==6.0.3
     # via
     #   -c requirements.txt
     #   uvicorn
+redis==8.2.1
+    # via
+    #   -c requirements.txt
+    #   tcg-service (pyproject.toml)
+    #   fakeredis
 ruff==0.17.3
     # via tcg-service (pyproject.toml)
+sortedcontainers==2.4.0
+    # via fakeredis
 starlette==1.10.0
     # via
     #   -c requirements.txt
